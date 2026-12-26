@@ -51,7 +51,7 @@ func TestReloadConfig(t *testing.T) {
 		"修改监听地址":  func(c *Config) { c.WebUI.Listen = ":8765" },
 		"停用界面":    func(c *Config) { c.WebUI.Enabled = false },
 		"修改数据库目录": func(c *Config) { c.DataDir = "./other" },
-		"无效正则":    func(c *Config) { c.BanClientReg = "[" },
+		"无效正则":    func(c *Config) { c.Rules.ClientNameBlacklist = []string{`{"method":"REGEX","content":"["}`} },
 		"登录失败":    func(c *Config) { c.Root = badLogin.URL },
 	} {
 		t.Run(name, func(t *testing.T) {

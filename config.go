@@ -40,9 +40,7 @@ type Config struct {
 	UserName                string      `json:"UserName"`
 	PassWord                string      `json:"PassWord"`
 	Root                    string      `json:"Root"`
-	BanPeerIdReg            string      `json:"BanPeerIdReg"`
-	BanClientReg            string      `json:"BanClientReg"`
-	ExternalBanListURL      string      `json:"ExternalBanListURL"`
+	ExternalBanListURL      string      `json:"ExternalBanListURL,omitempty"`
 	DataDir                 string      `json:"DataDir"`
 	ScanIntervalSeconds     int         `json:"ScanIntervalSeconds"`
 	BanDurationHours        int         `json:"BanDurationHours"`

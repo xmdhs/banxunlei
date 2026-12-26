@@ -79,8 +79,6 @@ func (a *appState) toEngineOptions(cfg Config) engine.Options {
 	return engine.Options{
 		DownloaderID:        dlID,
 		BanDuration:         time.Duration(cfg.BanDurationHours) * time.Hour,
-		BanPeerIdReg:        cfg.BanPeerIdReg,
-		BanClientReg:        cfg.BanClientReg,
 		ExternalBanListURL:  cfg.ExternalBanListURL,
 		UseJavaDefaults:     cfg.Rules.UseJavaDefaults,
 		EnableBuiltinRules:  cfg.Rules.EnableBuiltinRules,

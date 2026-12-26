@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,8 +26,6 @@ import (
 type Options struct {
 	DownloaderID        string
 	BanDuration         time.Duration
-	BanPeerIdReg        string
-	BanClientReg        string
 	ExternalBanListURL  string
 	UseJavaDefaults     bool
 	EnableBuiltinRules  bool
@@ -45,8 +42,6 @@ type Engine struct {
 
 	mu                sync.RWMutex
 	opts              Options
-	banPeerIdReg      *regexp.Regexp
-	banClientReg      *regexp.Regexp
 	peerIDRules       []*rules.StringRule
 	clientNameRules   []*rules.StringRule
 	syncMu            sync.Mutex
@@ -83,29 +78,22 @@ func (e *Engine) SetBTNClient(b *btn.Client) {
 }
 
 func (e *Engine) PrepareOptions(opts Options) (func(), error) {
-	var peerRe, clientRe *regexp.Regexp
-	var err error
-	if strings.TrimSpace(opts.BanPeerIdReg) != "" {
-		if peerRe, err = regexp.Compile(opts.BanPeerIdReg); err != nil {
-			return nil, fmt.Errorf("compile BanPeerIdReg: %w", err)
-		}
-	}
-	if strings.TrimSpace(opts.BanClientReg) != "" {
-		if clientRe, err = regexp.Compile(opts.BanClientReg); err != nil {
-			return nil, fmt.Errorf("compile BanClientReg: %w", err)
-		}
-	}
-
-	var peerIDRaw, clientRaw []string
+	var peerRules, clientRules []*rules.StringRule
 	if opts.UseJavaDefaults {
-		peerIDRaw = append(peerIDRaw, rules.DefaultJavaPeerIDRules...)
-		clientRaw = append(clientRaw, rules.DefaultJavaClientNameRules...)
+		peerRules = append(peerRules, rules.ParseStringRules(rules.DefaultJavaPeerIDRules)...)
+		clientRules = append(clientRules, rules.ParseStringRules(rules.DefaultJavaClientNameRules)...)
 	}
-	peerIDRaw = append(peerIDRaw, opts.PeerIDBlacklist...)
-	clientRaw = append(clientRaw, opts.ClientNameBlacklist...)
+	customPeer, err := rules.ParseStringRulesStrict(opts.PeerIDBlacklist)
+	if err != nil {
+		return nil, fmt.Errorf("parse PeerIDBlacklist: %w", err)
+	}
+	customClient, err := rules.ParseStringRulesStrict(opts.ClientNameBlacklist)
+	if err != nil {
+		return nil, fmt.Errorf("parse ClientNameBlacklist: %w", err)
+	}
+	peerRules = append(peerRules, customPeer...)
+	clientRules = append(clientRules, customClient...)
 
-	peerRules := rules.ParseStringRules(peerIDRaw)
-	clientRules := rules.ParseStringRules(clientRaw)
 	return func() {
 		e.mu.Lock()
 		if e.opts.ExternalBanListURL != opts.ExternalBanListURL {
@@ -113,8 +101,6 @@ func (e *Engine) PrepareOptions(opts Options) (func(), error) {
 			e.externalRuleCount.Store(0)
 		}
 		e.opts = opts
-		e.banPeerIdReg = peerRe
-		e.banClientReg = clientRe
 		e.peerIDRules = peerRules
 		e.clientNameRules = clientRules
 		e.mu.Unlock()
@@ -340,8 +326,6 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 	e.mu.RLock()
 	opts := e.opts
 	btnClient := e.btn
-	peerRe := e.banPeerIdReg
-	clientRe := e.banClientReg
 	peerIDRules := e.peerIDRules
 	clientNameRules := e.clientNameRules
 	e.mu.RUnlock()
@@ -418,7 +402,7 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 						ObservedAt:         nowMs,
 					})
 				}
-				dec, shouldBan := e.evaluatePeer(gctx, pcb, t, p, now, opts, btnClient, peerRe, clientRe, peerIDRules, clientNameRules, extIPList, rangeSnapshot)
+				dec, shouldBan := e.evaluatePeer(gctx, pcb, t, p, now, opts, btnClient, peerIDRules, clientNameRules, extIPList, rangeSnapshot)
 				if !shouldBan {
 					continue
 				}
@@ -501,7 +485,6 @@ func (e *Engine) evaluatePeer(
 	now time.Time,
 	opts Options,
 	btnClient *btn.Client,
-	peerRe, clientRe *regexp.Regexp,
 	peerIDRules, clientNameRules []*rules.StringRule,
 	extIPList *rules.IPList,
 	rangeSnapshot map[netip.Prefix]int64,
@@ -519,25 +502,7 @@ func (e *Engine) evaluatePeer(
 		_, permissive = btnClient.MatchPermissive(p.IP)
 	}
 
-	// 3. PeerID / ClientName Blacklist (aligned with Java defaults + custom regex)
-	if peerRe != nil && peerRe.MatchString(p.PeerIdClient) {
-		return banDecision{
-			reportable:     true,
-			module:         "banxunlei.peer-id-blacklist",
-			rule:           "regex:" + opts.BanPeerIdReg,
-			description:    "Matched custom PeerID regex",
-			structuredData: marshalSD(map[string]any{"peerId": p.PeerIdClient}),
-		}, true
-	}
-	if clientRe != nil && clientRe.MatchString(p.Client) {
-		return banDecision{
-			reportable:     true,
-			module:         "banxunlei.client-name-blacklist",
-			rule:           "regex:" + opts.BanClientReg,
-			description:    "Matched custom ClientName regex",
-			structuredData: marshalSD(map[string]any{"clientName": p.Client}),
-		}, true
-	}
+	// 3. PeerID / ClientName Blacklist (aligned with Java defaults + custom rules)
 	if act, r := rules.MatchRuleList(peerIDRules, p.PeerIdClient); act == rules.ActionBan {
 		return banDecision{
 			reportable:     true,

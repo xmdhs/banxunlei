@@ -2,6 +2,7 @@ package rules
 
 // DefaultJavaPeerIDRules aligns 1:1 with PeerBanHelper's profile.yml peer-id-blacklist defaults.
 var DefaultJavaPeerIDRules = []string{
+	`{"method":"STARTS_WITH","content":"-xl"}`,
 	`{"method":"STARTS_WITH","content":"-hp"}`,
 	`{"method":"STARTS_WITH","content":"-xm"}`,
 	`{"method":"STARTS_WITH","content":"-dt"}`,
@@ -22,6 +23,9 @@ var DefaultJavaPeerIDRules = []string{
 
 // DefaultJavaClientNameRules aligns 1:1 with PeerBanHelper's profile.yml client-name-blacklist defaults.
 var DefaultJavaClientNameRules = []string{
+	`{"method":"CONTAINS","content":"xunlei"}`,
+	`{"method":"CONTAINS","content":"anacrolix/torrent"}`,
+	`{"method":"CONTAINS","content":"go.torrent dev"}`,
 	`{"method":"STARTS_WITH","content":"hp/torrent"}`,
 	`{"method":"STARTS_WITH","content":"hp "}`,
 	`{"method":"STARTS_WITH","content":"dt/torrent"}`,

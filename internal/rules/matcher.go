@@ -97,6 +97,18 @@ func ParseStringRules(raws []string) []*StringRule {
 	return out
 }
 
+func ParseStringRulesStrict(raws []string) ([]*StringRule, error) {
+	out := make([]*StringRule, 0, len(raws))
+	for _, s := range raws {
+		r, err := ParseStringRule(s)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 func (r *StringRule) Match(input string) MatchAction {
 	if r.IfBool != nil && !*r.IfBool {
 		return ActionNoAction

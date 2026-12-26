@@ -108,7 +108,7 @@ func TestFullSyncExpiryRetryAndReconnect(t *testing.T) {
 	}
 	f := &fakeQB{banned: []string{a, b, c, manual}}
 	q := f.connect(t)
-	opts := Options{BanClientReg: "^Bad$"}
+	opts := Options{ClientNameBlacklist: []string{`{"method":"EQUALS","content":"Bad"}`}}
 	e, err := New(ctx, st, nil, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestReportingConsentAtObservation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			e, err := New(ctx, st, client, Options{BanClientReg: "Bad", PCB: rules.DefaultPCBConfig()})
+			e, err := New(ctx, st, client, Options{ClientNameBlacklist: []string{`{"method":"CONTAINS","content":"Bad"}`}, PCB: rules.DefaultPCBConfig()})
 			if err != nil {
 				t.Fatal(err)
 			}

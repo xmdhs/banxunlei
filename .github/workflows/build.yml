@@ -6,11 +6,19 @@ on:
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'GitHub Release 标签（例如 v1.0.0），触发后将二进制上传到该 Release'
+        required: true
+        type: string
 
 jobs:
   build:
     name: Build (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -43,14 +51,20 @@ jobs:
         env:
           CGO_ENABLED: '1'
         run: |
-          VERSION="${GITHUB_REF_NAME:-dev}"
+          VERSION="${{ github.event.inputs.tag }}"
+          if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF_NAME:-dev}"; fi
           go build -tags "libsqlite3" -trimpath \
             -ldflags "-s -w -X main.appVersion=${VERSION}" \
             -o "banxunlei-linux-${{ matrix.arch }}" .
           ldd "banxunlei-linux-${{ matrix.arch }}" | grep -i sqlite
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: banxunlei-linux-${{ matrix.arch }}
-          path: banxunlei-linux-${{ matrix.arch }}
+      - name: Upload to GitHub Release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes || true
+          fi
+          gh release upload "$TAG" "banxunlei-linux-${{ matrix.arch }}" --clobber
