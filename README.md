@@ -15,7 +15,7 @@
   - 封禁与 Swarm 上报（`submit_bans`、`submit_swarm`，GZIP 压缩分批提交 + PoW 求解；`submit_bans` 仅上报本地可信规则命中记录防止云端回环污染，`submit_swarm` 按增量偏移上报活跃 peer 流量并自动处理重连计数重置）。
   - WebUI 集成 BTN IP 档案查询与社区评论（`ip_query`）。
 - **内嵌 WebUI 与 SQLite 持久化**：
-  - 零前端构建依赖，单二进制文件通过 `//go:embed` 内嵌控制台，支持 Token 鉴权、总览监控、封禁历史分页/搜索/解封、BTN IP 档案抽屉及配置热重载。
+  - 零前端构建依赖，单二进制文件通过 `//go:embed` 内嵌浅色模式控制台，支持 Token 鉴权、总览与实时活跃种子/在线 Peer、封禁名单（手动封禁/一键清空/解封）、历史封禁日志、种子封禁统计、IP 本地档案与 BTN 社区评论、趋势图表与 Top IP 排行、规则总览以及表单/JSON 双模式配置热重载。
   - 使用 `mattn/go-sqlite3` 并通过 `-tags "libsqlite3"` 动态链接系统 `libsqlite3`。
 
 ## 编译（CGO 动态链接系统 libsqlite3）
@@ -40,11 +40,12 @@ CGO_ENABLED=1 go build -tags "libsqlite3" -trimpath -ldflags="-s -w" -o banxunle
 - `DataDir`：SQLite 数据库目录（默认 `./data`）。
 - `BanDurationHours`：默认 12 小时。已有配置显式指定的时长仍然有效。自动网段封禁不会延长来源封禁的期限。
 - `WebUI`：默认监听 `127.0.0.1:8765`。首次启动若 `Token` 为空，会自动生成并写回 `config.json`，不会打印到日志。API 使用 `Authorization: Bearer <Token>`。配置保存采用同目录临时文件替换，容器中应挂载可写的配置目录，而不是单个配置文件。
+  - **子路径部署**：前端静态资源与 API 请求均已改为相对路径，支持两种反代方式：① 反代剥离前缀（如 Nginx `location /banxunlei/ { proxy_pass http://127.0.0.1:8765/; }`）时无需任何配置；② 反代保留前缀时可在 `WebUI.BasePath` 中设为 `"/banxunlei"`（访问 `/banxunlei` 会自动 301 跳转至 `/banxunlei/`）。
 - `Rules`：可开关 `UseJavaDefaults`、`EnableBuiltinRules`、`AutoRangeBan`，并自定义 `PeerIDBlacklist`、`ClientNameBlacklist` 与 `PCB` 参数。
 
 ### 封禁同步
 
-启动、重新连接或有效封禁集合变化时，程序从 SQLite 重建封禁列表，读取 qBittorrent 当前的 `banned_IPs`，保留不由本程序管理的条目，再全量写回。读取失败时不覆盖，写入失败时下轮重试。首次从旧版数据库升级时，根据已有封禁历史识别受管 IP；如果同一 IP 也曾被手动封禁，旧记录无法区分来源。
+已与当前 qBittorrent 对齐且仅有新增封禁 IP 时，优先通过 `/api/v2/transfer/banPeers` 分批增量追加；启动、重连或存在过期/手动解封时，从 SQLite 重建有效封禁列表并直接全量覆盖 `banned_IPs`；写入失败时下一轮扫描自动重试。
 
 ### BTN 和隐私
 
@@ -62,3 +63,7 @@ WebUI 保存配置时会先检查规则和变更后的下载器登录信息。`D
 ```bash
 ./banxunlei -c config.json
 ```
+
+## 开源协议
+
+本项目遵循 [GNU General Public License v3.0 (GPL-3.0)](LICENSE)，与上游 [PBH-BTN/PeerBanHelper](https://github.com/PBH-BTN/PeerBanHelper) 保持一致。

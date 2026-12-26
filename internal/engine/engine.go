@@ -51,6 +51,7 @@ type Engine struct {
 	lastScanAt        atomic.Int64
 	lastScanErr       atomic.Value
 	externalRuleCount atomic.Int64
+	activeSnapshot    atomic.Pointer[ActiveSnapshot]
 }
 
 func New(ctx context.Context, st *store.Store, btnClient *btn.Client, opts Options) (*Engine, error) {
@@ -220,7 +221,6 @@ func (e *Engine) syncBans(ctx context.Context, q *qbittorrent.Qbit, allowList *r
 	}
 	e.mu.RLock()
 	b := e.btn
-	key := "qbit.managed." + e.opts.DownloaderID
 	e.mu.RUnlock()
 	active := bans[:0]
 	ips := make([]string, 0, len(bans))
@@ -238,59 +238,55 @@ func (e *Engine) syncBans(ctx context.Context, q *qbittorrent.Qbit, allowList *r
 		active = append(active, ban)
 		ips = append(ips, ban.IP)
 	}
+	slices.Sort(ips)
 	if q == nil || (q == e.syncedQbit && slices.Equal(ips, e.syncedIPs)) {
 		return active, nil
 	}
-	// 只有完整写入并记录成功，才允许下一轮跳过同步。
+	// 已与当前 qBittorrent 对齐且仅有新增 IP 时，优先使用 /api/v2/transfer/banPeers 增量追加。
+	if q == e.syncedQbit {
+		if added, ok := addedOnlyDiff(e.syncedIPs, ips); ok && len(added) > 0 {
+			if err = q.BanPeers(ctx, added); err != nil {
+				e.syncedQbit = nil
+				return nil, err
+			}
+			e.syncedIPs = ips
+			return active, nil
+		}
+	}
+	// 首次启动、重连，或存在过期/手动解封时，全量覆盖 qBittorrent 的 banned_IPs。
 	e.syncedQbit = nil
-	previous, err := e.store.ManagedIPs(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	current, err := q.BannedIPs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	owned := make(map[string]bool, len(previous))
-	for _, ip := range previous {
-		owned[ip] = true
-	}
-	manual := make(map[string]bool)
-	for _, ip := range current {
-		if !owned[ip] {
-			manual[ip] = true
-		}
-	}
-	full := make([]string, 0, len(manual)+len(ips))
-	for ip := range manual {
-		full = append(full, ip)
-	}
-	var managed []string
-	for _, ip := range ips {
-		if !manual[ip] {
-			full = append(full, ip)
-			managed = append(managed, ip)
-		}
-	}
-	slices.Sort(full)
-	// 请求超时时服务端可能已经生效，提前记录本次可能新增的地址。
-	for _, ip := range managed {
-		if !owned[ip] {
-			previous = append(previous, ip)
-		}
-	}
-	if err = e.store.SetMeta(ctx, key, strings.Join(previous, "\n")); err != nil {
-		return nil, err
-	}
-	if err = q.BanIps(ctx, full); err != nil {
-		return nil, err
-	}
-	if err = e.store.SetMeta(ctx, key, strings.Join(managed, "\n")); err != nil {
+	if err = q.BanIps(ctx, ips); err != nil {
 		return nil, err
 	}
 	e.syncedQbit = q
 	e.syncedIPs = ips
 	return active, nil
+}
+
+// addedOnlyDiff returns the elements present in nextSorted but not in prevSorted
+// if and only if every element in prevSorted is still present in nextSorted.
+func addedOnlyDiff(prevSorted, nextSorted []string) ([]string, bool) {
+	var added []string
+	i, j := 0, 0
+	for i < len(prevSorted) && j < len(nextSorted) {
+		if prevSorted[i] == nextSorted[j] {
+			i++
+			j++
+		} else if prevSorted[i] > nextSorted[j] {
+			added = append(added, nextSorted[j])
+			j++
+		} else {
+			return nil, false
+		}
+	}
+	if i < len(prevSorted) {
+		return nil, false
+	}
+	for j < len(nextSorted) {
+		added = append(added, nextSorted[j])
+		j++
+	}
+	return added, true
 }
 
 type banDecision struct {
@@ -348,11 +344,17 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 	}
 	expireAtMs := now.Add(banDuration).UnixMilli()
 
+	activeIPSet := make(map[string]struct{}, len(active))
+	for _, b := range active {
+		activeIPSet[b.IP] = struct{}{}
+	}
 	var (
-		addedMu    sync.Mutex
-		newBans    []store.BanRecord
-		pcbBatch   []store.PCBState
-		swarmBatch []store.SwarmObservation
+		addedMu         sync.Mutex
+		newBans         []store.BanRecord
+		pcbBatch        []store.PCBState
+		swarmBatch      []store.SwarmObservation
+		torrentSnaps    = make([]ActiveTorrentSnapshot, 0, len(torrents))
+		totalActivePeer int
 	)
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -360,6 +362,16 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 
 	for _, t := range torrents {
 		if t.UpSpeed <= 0 {
+			addedMu.Lock()
+			torrentSnaps = append(torrentSnaps, ActiveTorrentSnapshot{
+				Hash:     t.Hash,
+				Name:     t.Name,
+				Size:     t.EffectiveSize(),
+				Progress: t.Progress,
+				UpSpeed:  t.UpSpeed,
+				Peers:    []ActivePeerSnapshot{},
+			})
+			addedMu.Unlock()
 			continue
 		}
 		t := t
@@ -369,6 +381,16 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 				return err
 			}
 			if len(peers) == 0 {
+				addedMu.Lock()
+				torrentSnaps = append(torrentSnaps, ActiveTorrentSnapshot{
+					Hash:     t.Hash,
+					Name:     t.Name,
+					Size:     t.EffectiveSize(),
+					Progress: t.Progress,
+					UpSpeed:  t.UpSpeed,
+					Peers:    []ActivePeerSnapshot{},
+				})
+				addedMu.Unlock()
 				return nil
 			}
 			isPriv, known := q.ResolveIsPrivate(gctx, t)
@@ -383,7 +405,9 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 				downloaderID = "qBittorrent"
 			}
 			var localSwarm []store.SwarmObservation
+			peerSnaps := make([]ActivePeerSnapshot, 0, len(peers))
 			for _, p := range peers {
+				_, alreadyBanned := activeIPSet[p.IP]
 				if known && btnClient.CanSubmitSwarm(isPriv) && isAcceptableSwarmPeer(p) {
 					localSwarm = append(localSwarm, store.SwarmObservation{
 						TorrentIdentifier:  torrentID,
@@ -403,6 +427,17 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 					})
 				}
 				dec, shouldBan := e.evaluatePeer(gctx, pcb, t, p, now, opts, btnClient, peerIDRules, clientNameRules, extIPList, rangeSnapshot)
+				peerSnaps = append(peerSnaps, ActivePeerSnapshot{
+					IP:         p.IP,
+					Port:       p.Port,
+					Client:     p.Client,
+					PeerID:     p.PeerIdClient,
+					Progress:   p.Progress,
+					Flags:      p.Flags,
+					Uploaded:   p.Uploaded,
+					Downloaded: p.Downloaded,
+					Banned:     alreadyBanned || shouldBan,
+				})
 				if !shouldBan {
 					continue
 				}
@@ -443,6 +478,17 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 			for _, st := range pcb.PendingStates() {
 				pcbBatch = append(pcbBatch, st)
 			}
+			totalActivePeer += len(peerSnaps)
+			torrentSnaps = append(torrentSnaps, ActiveTorrentSnapshot{
+				Hash:      t.Hash,
+				Name:      t.Name,
+				Size:      torrentSize,
+				Progress:  t.Progress,
+				UpSpeed:   t.UpSpeed,
+				IsPrivate: isPriv,
+				PeerCount: len(peerSnaps),
+				Peers:     peerSnaps,
+			})
 			addedMu.Unlock()
 			return nil
 		})
@@ -472,6 +518,13 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 		return fmt.Errorf("写入 Swarm 状态: %w", err)
 	}
 
+	sortActiveTorrents(torrentSnaps)
+	e.activeSnapshot.Store(&ActiveSnapshot{
+		UpdatedAt:     nowMs,
+		TotalTorrents: len(torrentSnaps),
+		TotalPeers:    totalActivePeer,
+		Torrents:      torrentSnaps,
+	})
 	e.lastScanAt.Store(nowMs)
 	e.lastScanErr.Store("")
 	return nil

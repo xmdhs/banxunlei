@@ -1128,3 +1128,22 @@ func IsUpstreamError(err error) (*ErrUpstream, bool) {
 	}
 	return nil, false
 }
+
+func (c *Client) RuleCounts() (deny, allow, permissive, peerIdentity int) {
+	if c == nil {
+		return 0, 0, 0, 0
+	}
+	if l := c.denyList.Load(); l != nil {
+		deny = l.Size()
+	}
+	if l := c.allowList.Load(); l != nil {
+		allow = l.Size()
+	}
+	if l := c.permissiveList.Load(); l != nil {
+		permissive = l.Size()
+	}
+	if pi := c.peerIdentity.Load(); pi != nil {
+		peerIdentity = pi.TotalCount
+	}
+	return deny, allow, permissive, peerIdentity
+}

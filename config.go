@@ -22,9 +22,10 @@ type BTNConfig struct {
 }
 
 type WebUIConfig struct {
-	Enabled bool   `json:"Enabled"`
-	Listen  string `json:"Listen"`
-	Token   string `json:"Token"`
+	Enabled  bool   `json:"Enabled"`
+	Listen   string `json:"Listen"`
+	BasePath string `json:"BasePath,omitempty"`
+	Token    string `json:"Token"`
 }
 
 type RulesConfig struct {

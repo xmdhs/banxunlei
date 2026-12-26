@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -24,6 +25,7 @@ type fakeQB struct {
 	private   *bool
 	failWrite bool
 	writes    int
+	incWrites int
 }
 
 func (f *fakeQB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +37,26 @@ func (f *fakeQB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("Ok."))
 	case "/api/v2/app/preferences":
 		enc.Encode(map[string]string{"banned_IPs": strings.Join(f.banned, "\n")})
+	case "/api/v2/transfer/banPeers":
+		f.incWrites++
+		if f.failWrite {
+			http.Error(w, "busy", 503)
+			return
+		}
+		for _, entry := range strings.Split(r.FormValue("peers"), "|") {
+			if entry == "" {
+				continue
+			}
+			host, _, err := net.SplitHostPort(entry)
+			if err != nil {
+				http.Error(w, "bad peer", 400)
+				return
+			}
+			if !slices.Contains(f.banned, host) {
+				f.banned = append(f.banned, host)
+			}
+		}
+		slices.Sort(f.banned)
 	case "/api/v2/app/setPreferences":
 		f.writes++
 		if f.failWrite {
@@ -121,7 +143,7 @@ func TestFullSyncExpiryRetryAndReconnect(t *testing.T) {
 	}
 	scan()
 	scan()
-	f.check(t, 1, b, c, manual)
+	f.check(t, 1, b, c)
 	f.mu.Lock()
 	f.peer = qbittorrent.Peer{IP: d, Port: 6881, Client: "Bad"}
 	f.failWrite = true
@@ -134,14 +156,14 @@ func TestFullSyncExpiryRetryAndReconnect(t *testing.T) {
 	f.failWrite = false
 	f.mu.Unlock()
 	scan()
-	f.check(t, 3, b, c, d, manual)
+	f.check(t, 2, b, c, d)
 	if err := e.UnbanIP(ctx, q, b); err != nil {
 		t.Fatal(err)
 	}
-	f.check(t, 4, c, d, manual)
+	f.check(t, 3, c, d)
 	q = f.connect(t)
 	scan()
-	f.check(t, 5, c, d, manual)
+	f.check(t, 4, c, d)
 	f.mu.Lock()
 	f.failWrite = true
 	f.mu.Unlock()
@@ -156,11 +178,11 @@ func TestFullSyncExpiryRetryAndReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	scan()
-	f.check(t, 7, d, manual)
+	f.check(t, 6, d)
 	if err := e.UnbanIP(ctx, q, d); err != nil {
 		t.Fatal(err)
 	}
-	f.check(t, 8, manual)
+	f.check(t, 7)
 }
 
 func TestRangeDoesNotRenew(t *testing.T) {
@@ -192,7 +214,10 @@ func TestRangeDoesNotRenew(t *testing.T) {
 	if err = e.Scan(ctx, q); err != nil {
 		t.Fatal(err)
 	}
-	f.check(t, 3, "192.0.2.2")
+	f.check(t, 2, "192.0.2.2")
+	if f.incWrites != 1 {
+		t.Fatalf("expected 1 incremental write, got %d", f.incWrites)
+	}
 }
 
 func TestReportingConsentAtObservation(t *testing.T) {
@@ -236,4 +261,49 @@ func TestReportingConsentAtObservation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIncrementalBanPeersUsedOnAddOnly(t *testing.T) {
+	ctx := t.Context()
+	st := testStore(t)
+	f := &fakeQB{}
+	q := f.connect(t)
+	e, err := New(ctx, st, nil, Options{
+		ClientNameBlacklist: []string{`{"method":"EQUALS","content":"Bad"}`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Initial scan syncs empty ban list via full write #1.
+	if err := e.Scan(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 1)
+
+	// Pure addition of IPv4 peer uses incremental /transfer/banPeers (full writes stays 1).
+	f.mu.Lock()
+	f.peer = qbittorrent.Peer{IP: "192.0.2.10", Port: 6881, Client: "Bad"}
+	f.mu.Unlock()
+	if err := e.Scan(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 1, "192.0.2.10")
+	if f.incWrites != 1 {
+		t.Fatalf("expected 1 incremental write, got %d", f.incWrites)
+	}
+
+	// Pure addition of IPv6 peer via ManualBanIP also uses incremental /transfer/banPeers.
+	if err := e.ManualBanIP(ctx, q, "2001:db8::1", "manual", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 1, "192.0.2.10", "2001:db8::1")
+	if f.incWrites != 2 {
+		t.Fatalf("expected 2 incremental writes, got %d", f.incWrites)
+	}
+
+	// Unban falls back to full write #2.
+	if err := e.UnbanIP(ctx, q, "192.0.2.10"); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 2, "2001:db8::1")
 }

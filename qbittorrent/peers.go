@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -206,6 +207,45 @@ func (q *Qbit) BanIps(ctx context.Context, ip []string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("BanIps: %w", err)
+	}
+	return nil
+}
+
+// BanPeers appends IPs to qBittorrent's ban list via /api/v2/transfer/banPeers without rebuilding the entire list.
+func (q *Qbit) BanPeers(ctx context.Context, ips []string) error {
+	if len(ips) == 0 {
+		return nil
+	}
+	const batchSize = 200
+	endpoint := lo.Must(url.JoinPath(q.root, "/api/v2/transfer/banPeers"))
+	for i := 0; i < len(ips); i += batchSize {
+		end := min(i+batchSize, len(ips))
+		peers := make([]string, 0, end-i)
+		for _, ip := range ips[i:end] {
+			ip = strings.TrimSpace(ip)
+			if ip == "" {
+				continue
+			}
+			peers = append(peers, net.JoinHostPort(ip, "0"))
+		}
+		if len(peers) == 0 {
+			continue
+		}
+		v := url.Values{}
+		v.Set("peers", strings.Join(peers, "|"))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(v.Encode()))
+		if err != nil {
+			return fmt.Errorf("BanPeers: %w", err)
+		}
+		req.Header.Set("content-type", "application/x-www-form-urlencoded; charset=UTF-8")
+		rep, err := q.c.Do(req)
+		if err != nil {
+			return fmt.Errorf("BanPeers: %w", err)
+		}
+		_ = rep.Body.Close()
+		if rep.StatusCode != http.StatusOK {
+			return fmt.Errorf("BanPeers: %w", ErrStatusNotOk(rep.StatusCode))
+		}
 	}
 	return nil
 }

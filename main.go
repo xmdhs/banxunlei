@@ -131,8 +131,11 @@ func (a *appState) reloadConfig(ctx context.Context, raw json.RawMessage) error 
 	if err := json.Unmarshal(raw, &newCfg); err != nil {
 		return fmt.Errorf("无效的 JSON 配置: %w", err)
 	}
-	if newCfg.DataDir != oldCfg.DataDir || newCfg.WebUI.Enabled != oldCfg.WebUI.Enabled || newCfg.WebUI.Listen != oldCfg.WebUI.Listen {
-		return errors.New("DataDir、WebUI.Enabled 和 WebUI.Listen 需直接修改配置文件并重启")
+	if newCfg.DataDir != oldCfg.DataDir ||
+		newCfg.WebUI.Enabled != oldCfg.WebUI.Enabled ||
+		newCfg.WebUI.Listen != oldCfg.WebUI.Listen ||
+		web.NormalizeBasePath(newCfg.WebUI.BasePath) != web.NormalizeBasePath(oldCfg.WebUI.BasePath) {
+		return errors.New("DataDir、WebUI.Enabled、WebUI.Listen 和 WebUI.BasePath 需直接修改配置文件并重启")
 	}
 	newCfg.WebUI.Token = strings.TrimSpace(newCfg.WebUI.Token)
 	if newCfg.WebUI.Enabled && newCfg.WebUI.Token == "" {
@@ -294,7 +297,7 @@ func main() {
 
 	// Optional embedded WebUI
 	if cfg.WebUI.Enabled {
-		ws := web.NewServer(cfg.WebUI.Listen, cfg.WebUI.Token, st, web.Hooks{
+		ws := web.NewServerWithBasePath(cfg.WebUI.Listen, cfg.WebUI.Token, cfg.WebUI.BasePath, st, web.Hooks{
 			GetOverview: func(rctx context.Context) (web.OverviewData, error) {
 				now := time.Now()
 				todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).UnixMilli()
@@ -308,23 +311,42 @@ func main() {
 				if b := app.getBTN(); b != nil {
 					btnStatus = b.Status()
 				}
+				activeSnap := eng.ActiveSnapshot()
 				return web.OverviewData{
-					ActiveIPs:     activeIPs,
-					TotalBans:     totalBans,
-					TodayBans:     todayBans,
-					ExternalRules: eng.ExternalRuleCount(),
-					LastScanAt:    lastAt,
-					LastScanError: lastErr,
-					QBConnected:   app.getQbit() != nil,
-					QBRoot:        curCfg.Root,
-					BTN:           btnStatus,
+					ActiveIPs:      activeIPs,
+					TotalBans:      totalBans,
+					TodayBans:      todayBans,
+					ExternalRules:  eng.ExternalRuleCount(),
+					ActiveTorrents: activeSnap.TotalTorrents,
+					ActivePeers:    activeSnap.TotalPeers,
+					LastScanAt:     lastAt,
+					LastScanError:  lastErr,
+					QBConnected:    app.getQbit() != nil,
+					QBRoot:         curCfg.Root,
+					BTN:            btnStatus,
 				}, nil
 			},
+			GetActiveTorrents: func() any {
+				return eng.ActiveSnapshot()
+			},
+			GetRules: func() any {
+				return eng.RulesSnapshot()
+			},
 			GetBTNClient: app.getBTN,
+			ManualBanIP: func(rctx context.Context, ip, reason string, duration time.Duration) error {
+				app.operations.Lock()
+				defer app.operations.Unlock()
+				return eng.ManualBanIP(rctx, app.getQbit(), ip, reason, duration)
+			},
 			UnbanIP: func(rctx context.Context, ip string) error {
 				app.operations.Lock()
 				defer app.operations.Unlock()
 				return eng.UnbanIP(rctx, app.getQbit(), ip)
+			},
+			UnbanAll: func(rctx context.Context) (int64, error) {
+				app.operations.Lock()
+				defer app.operations.Unlock()
+				return eng.UnbanAll(rctx, app.getQbit())
 			},
 			GetConfig: func() (any, error) {
 				return app.getConfig(), nil
@@ -333,7 +355,7 @@ func main() {
 		})
 		app.webServer = ws
 		go func() {
-			log.Printf("[WebUI] listening on http://%s", cfg.WebUI.Listen)
+			log.Printf("[WebUI] listening on http://%s%s/", cfg.WebUI.Listen, web.NormalizeBasePath(cfg.WebUI.BasePath))
 			if err := ws.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("[WebUI] server error: %v", err)
 			}
