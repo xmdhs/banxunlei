@@ -18,7 +18,7 @@ import (
 	"github.com/xmdhs/banxunlei/internal/store"
 )
 
-//go:embed ui/*
+//go:embed ui
 var uiFS embed.FS
 
 type OverviewData struct {
@@ -115,9 +115,16 @@ func NewServerWithBasePath(listen, token, basePath string, st *store.Store, hook
 	mux.Handle("GET /api/config", s.auth(http.HandlerFunc(s.handleGetConfig)))
 	mux.Handle("PUT /api/config", s.auth(http.HandlerFunc(s.handleUpdateConfig)))
 
-	// Static embedded WebUI
+	// Static embedded WebUI with strict CSP & security headers
 	sub, _ := fs.Sub(uiFS, "ui")
-	mux.Handle("/", http.FileServer(http.FS(sub)))
+	fileSrv := http.FileServer(http.FS(sub))
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		fileSrv.ServeHTTP(w, r)
+	}))
 
 	var handler http.Handler = mux
 	if bp := NormalizeBasePath(basePath); bp != "" {

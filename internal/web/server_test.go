@@ -222,3 +222,34 @@ func TestGeoIPBiliResolver(t *testing.T) {
 		t.Fatalf("expected cached result with calls=1, got calls=%d", calls)
 	}
 }
+
+func TestStaticVendorPurifyAndSecurityHeaders(t *testing.T) {
+	srv := NewServer("127.0.0.1:0", "tok", nil, Hooks{})
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /, got %d", rec.Code)
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src 'self'") {
+		t.Fatalf("expected strict CSP header, got %q", csp)
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected X-Content-Type-Options nosniff, got %q", rec.Header().Get("X-Content-Type-Options"))
+	}
+	if !strings.Contains(rec.Body.String(), "vendor/purify.min.js") {
+		t.Fatalf("expected index.html to load vendor/purify.min.js")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/vendor/purify.min.js", nil)
+	rec = httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /vendor/purify.min.js, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "DOMPurify") {
+		t.Fatalf("expected purify.min.js to contain DOMPurify")
+	}
+}

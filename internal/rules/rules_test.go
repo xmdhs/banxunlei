@@ -26,8 +26,22 @@ func TestStringRuleMatcherAndDefaults(t *testing.T) {
 		t.Fatalf("expected ActionNoAction when if condition misses, got %v", got)
 	}
 
+	if len(DefaultJavaPeerIDRules) != 16 {
+		t.Fatalf("expected 16 Java default peer-id rules, got %d", len(DefaultJavaPeerIDRules))
+	}
+	if len(DefaultJavaClientNameRules) != 23 {
+		t.Fatalf("expected 23 Java default client-name rules, got %d", len(DefaultJavaClientNameRules))
+	}
+
 	peerRules := ParseStringRules(DefaultJavaPeerIDRules)
 	clientRules := ParseStringRules(DefaultJavaClientNameRules)
+
+	if act, _ := MatchRuleList(peerRules, "-XL0012-"); act == ActionBan {
+		t.Fatalf("legacy Go rule -xl should not be in DefaultJavaPeerIDRules")
+	}
+	if act, _ := MatchRuleList(clientRules, "XunLei 0012"); act == ActionBan {
+		t.Fatalf("legacy Go rule xunlei should not be in DefaultJavaClientNameRules")
+	}
 
 	if act, _ := MatchRuleList(peerRules, "-SD0100-"); act != ActionBan {
 		t.Fatalf("expected Java default peer-id rule to ban -SD0100-")

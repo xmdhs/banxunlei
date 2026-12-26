@@ -42,6 +42,45 @@
       .replace(/'/g, "&#39;");
   }
 
+  const PURIFY_CFG = {
+    USE_PROFILES: { html: true, svg: true },
+    FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "style", "link", "meta"],
+    FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "onfocus", "onblur"],
+  };
+
+  function sanitizeHTML(html) {
+    const raw = String(html ?? "");
+    if (window.DOMPurify && typeof window.DOMPurify.sanitize === "function") {
+      return window.DOMPurify.sanitize(raw, PURIFY_CFG);
+    }
+    return raw;
+  }
+
+  function setSafeHTML(el, html) {
+    if (!el) return;
+    el.innerHTML = sanitizeHTML(html);
+  }
+
+  function safeHexColor(c) {
+    const s = String(c || "").trim();
+    if (/^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?([0-9a-fA-F]{2})?$/.test(s)) {
+      return s;
+    }
+    return "";
+  }
+
+  function fmtDurationMs(ms) {
+    const v = Number(ms || 0);
+    if (v <= 0) return "-";
+    const days = Math.floor(v / (1000 * 60 * 60 * 24));
+    if (days > 0) return `${days} 天`;
+    const hours = Math.floor(v / (1000 * 60 * 60));
+    if (hours > 0) return `${hours} 小时`;
+    const mins = Math.floor(v / (1000 * 60));
+    if (mins > 0) return `${mins} 分钟`;
+    return `${Math.max(1, Math.floor(v / 1000))} 秒`;
+  }
+
   function fmtBytes(n) {
     const v = Number(n || 0);
     if (v <= 0) return "0 B";
@@ -183,8 +222,7 @@
     for (const id of ["active-ban-module", "log-module"]) {
       const sel = $(id);
       const cur = sel.value;
-      sel.innerHTML = `<option value="">全部模块</option>` +
-        modules.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+      setSafeHTML(sel, `<option value="">全部模块</option>` +        modules.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join(""));
       if (modules.includes(cur)) sel.value = cur;
     }
   }
@@ -208,9 +246,8 @@
     dot.classList.toggle("ok", !!d.qb_connected);
     dot.classList.toggle("err", !d.qb_connected);
     $("qb-root").textContent = d.qb_root || "-";
-    $("qb-status").innerHTML = d.qb_connected
-      ? `<span class="pill ok">已连接</span>`
-      : `<span class="pill err">未连接</span>`;
+    setSafeHTML($("qb-status"), d.qb_connected      ? `<span class="pill ok">已连接</span>`
+      : `<span class="pill err">未连接</span>`);
     $("last-scan").textContent = d.last_scan_at ? "最近扫描: " + fmtTime(d.last_scan_at) : "尚未完成扫描";
     $("scan-err").textContent = d.last_scan_error || "无";
     $("scan-err").className = d.last_scan_error ? "v err-text" : "v muted";
@@ -233,18 +270,17 @@
     $("btn-result").textContent = b.config_result || "-";
 
     const grid = $("ability-grid");
-    grid.innerHTML = "";
+    grid.textContent = "";
     (b.abilities || []).forEach((ab) => {
       const div = document.createElement("div");
       div.className = "ability";
-      div.innerHTML = `
-        <div class="ability-head">
+      setSafeHTML(div, `        <div class="ability-head">
           <span class="name">${esc(ab.name)}</span>
           <span class="pill ${ab.success ? "ok" : "warn"}">${ab.success ? "正常" : "待同步"}</span>
         </div>
         <div class="meta">${esc(ab.status || "-")}</div>
         <div class="meta">更新: ${fmtTime(ab.last_update_ms)}</div>
-      `;
+      `);
       grid.appendChild(div);
     });
 
@@ -260,11 +296,10 @@
 
     const tbody = $("active-torrents-tbody");
     if (list.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty-state">当前无活跃上传/下载种子</td></tr>`;
+      setSafeHTML(tbody, `<tr><td colspan="6" class="empty-state">当前无活跃上传/下载种子</td></tr>`);
       return;
     }
-    tbody.innerHTML = list.map((t, idx) => `
-      <tr>
+    setSafeHTML(tbody, list.map((t, idx) => `      <tr>
         <td>
           <strong>${esc(t.name || t.hash)}</strong>
           ${t.is_private ? `<span class="pill warn" style="margin-left:6px;">私种</span>` : ""}
@@ -280,7 +315,7 @@
           </button>
         </td>
       </tr>
-    `).join("");
+    `).join(""));
 
     tbody.querySelectorAll("[data-view-peers]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -295,10 +330,9 @@
     const tbody = $("peers-modal-tbody");
     const peers = torrent.peers || [];
     if (peers.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">该种子当前无在线 Peer</td></tr>`;
+      setSafeHTML(tbody, `<tr><td colspan="7" class="empty-state">该种子当前无在线 Peer</td></tr>`);
     } else {
-      tbody.innerHTML = peers.map((p) => `
-        <tr>
+      setSafeHTML(tbody, peers.map((p) => `        <tr>
           <td><button class="ip-link" data-goto-ip="${esc(p.ip)}">${esc(p.ip)}:${p.port || 0}</button><div class="sub-line" data-geo-ip="${esc(p.ip)}"></div></td>
           <td>
             <div>${esc(p.client || "-")}</div>
@@ -318,7 +352,7 @@
             </div>
           </td>
         </tr>
-      `).join("");
+      `).join(""));
     }
 
     tbody.querySelectorAll("[data-goto-ip]").forEach((el) => {
@@ -341,11 +375,11 @@
   // ==================== 2. Active Bans & 3. Ban Logs ====================
   function renderBanRows(tbody, items, isActiveView) {
     if (!items || items.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty-state">暂无匹配的封禁记录</td></tr>`;
+      setSafeHTML(tbody, `<tr><td colspan="6" class="empty-state">暂无匹配的封禁记录</td></tr>`);
       return;
     }
     const now = Date.now();
-    tbody.innerHTML = items.map((r) => {
+    setSafeHTML(tbody, items.map((r) => {
       state.banCache.set(r.id, r);
       const isActive = !r.unbanned && r.expire_at > now;
       const statusPill = r.unbanned
@@ -394,7 +428,7 @@
           </td>
         </tr>
       `;
-    }).join("");
+    }).join(""));
 
     tbody.querySelectorAll("[data-goto-ip]").forEach((el) => {
       el.addEventListener("click", () => gotoIPLookup(el.dataset.gotoIp));
@@ -427,8 +461,7 @@
     try {
       sdText = JSON.stringify(JSON.parse(sdText), null, 2);
     } catch {}
-    $("detail-modal-body").innerHTML = `
-      <div class="kv-list" style="margin-bottom:12px;">
+    setSafeHTML($("detail-modal-body"), `      <div class="kv-list" style="margin-bottom:12px;">
         <div><span class="k">IP:端口</span><span class="v"><code>${esc(r.peer_ip)}:${r.peer_port || 0}</code></span></div>
         <div><span class="k">模块 / 规则</span><span class="v">${esc(r.module)} / <code>${esc(r.rule)}</code></span></div>
         <div><span class="k">客户端</span><span class="v">${esc(r.peer_client_name || "-")}</span></div>
@@ -440,7 +473,7 @@
       </div>
       <div class="muted" style="margin-bottom:6px;">规则命中上下文 (structured_data)</div>
       <pre class="json-view">${esc(sdText)}</pre>
-    `;
+    `);
     $("detail-modal").classList.remove("hidden");
   }
 
@@ -490,10 +523,10 @@
     const tbody = $("torrent-stats-tbody");
     const items = data.items || [];
     if (items.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">暂无种子封禁统计数据</td></tr>`;
+      setSafeHTML(tbody, `<tr><td colspan="7" class="empty-state">暂无种子封禁统计数据</td></tr>`);
       return;
     }
-    tbody.innerHTML = items.map((t) => {
+    setSafeHTML(tbody, items.map((t) => {
       const key = t.torrent_hash || t.torrent_name;
       return `
         <tr>
@@ -514,23 +547,27 @@
           </td>
         </tr>
       `;
-    }).join("");
+    }).join(""));
 
     tbody.querySelectorAll("[data-filter-torrent]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.logTorrentFilter = btn.dataset.filterTorrent;
         state.logTorrentLabel = btn.dataset.filterLabel;
         state.logPage = 1;
-        switchTab("ban-logs");
+        switchTab("ban-logs", {
+          torrent: state.logTorrentFilter,
+          label: state.logTorrentLabel,
+        });
       });
     });
   }
 
   // ==================== 5. IP Lookup & History ====================
   function gotoIPLookup(ip) {
-    state.lookupIP = (ip || "").trim();
-    $("ip-lookup-input").value = state.lookupIP;
-    switchTab("ip-lookup");
+    const targetIP = (ip || "").trim();
+    state.lookupIP = targetIP;
+    $("ip-lookup-input").value = targetIP;
+    switchTab("ip-lookup", { ip: targetIP });
   }
 
   async function loadIPLookup(ip) {
@@ -552,42 +589,41 @@
 
     $("ip-geo-badge").textContent = "查询中";
     $("ip-geo-badge").className = "pill";
-    $("ip-geo-kv").innerHTML = `<div class="muted">查询中...</div>`;
+    setSafeHTML($("ip-geo-kv"), `<div class="muted">查询中...</div>`);
     api(`/api/geoip?ip=${encodeURIComponent(ip)}`).then((g) => {
       state.geoCache.set(ip, g);
       if (g.error) {
         $("ip-geo-badge").textContent = "查询失败";
         $("ip-geo-badge").className = "pill warn";
-        $("ip-geo-kv").innerHTML = `<div class="muted">${esc(g.error)}</div>`;
+        setSafeHTML($("ip-geo-kv"), `<div class="muted">${esc(g.error)}</div>`);
         return;
       }
       $("ip-geo-badge").textContent = g.private ? "私有/保留 IP" : (g.country || "已解析");
       $("ip-geo-badge").className = "pill ok";
       const coord = (g.latitude && g.longitude) ? `${g.latitude}, ${g.longitude}` : "-";
-      $("ip-geo-kv").innerHTML = `
-        <div><span class="k">国家 / 地区</span><span class="v">${esc(g.country || "-")}</span></div>
+      setSafeHTML($("ip-geo-kv"), `        <div><span class="k">国家 / 地区</span><span class="v">${esc(g.country || "-")}</span></div>
         <div><span class="k">省 / 州</span><span class="v">${esc(g.region || "-")}</span></div>
         <div><span class="k">城市</span><span class="v">${esc(g.city || "-")}</span></div>
         <div><span class="k">运营商 (ISP)</span><span class="v">${esc(g.isp || "-")}</span></div>
         <div><span class="k">经纬度</span><span class="v">${esc(coord)}</span></div>
-      `;
+      `);
     }).catch((err) => {
       $("ip-geo-badge").textContent = "不可用";
       $("ip-geo-badge").className = "pill";
-      $("ip-geo-kv").innerHTML = `<div class="muted">${esc(err.message)}</div>`;
+      setSafeHTML($("ip-geo-kv"), `<div class="muted">${esc(err.message)}</div>`);
     });
 
-    $("ip-local-bans").innerHTML = `<div class="muted">加载中...</div>`;
-    $("ip-local-swarm").innerHTML = `<div class="muted">加载中...</div>`;
-    $("ip-local-pcb").innerHTML = `<div class="muted">加载中...</div>`;
-    $("ip-btn-info").innerHTML = `<div class="muted">查询中...</div>`;
-    $("ip-btn-comments").innerHTML = `<div class="muted">加载中...</div>`;
+    setSafeHTML($("ip-local-bans"), `<div class="muted">加载中...</div>`);
+    setSafeHTML($("ip-local-swarm"), `<div class="muted">加载中...</div>`);
+    setSafeHTML($("ip-local-pcb"), `<div class="muted">加载中...</div>`);
+    setSafeHTML($("ip-btn-info"), `<div class="muted">查询中...</div>`);
+    setSafeHTML($("ip-btn-comments"), `<div class="muted">加载中...</div>`);
 
     try {
       const local = await api(`/api/ip/history?ip=${encodeURIComponent(ip)}`);
       renderIPLocalDetail(local);
     } catch (err) {
-      $("ip-local-bans").innerHTML = `<div class="err-text">查询本地记录失败: ${esc(err.message)}</div>`;
+      setSafeHTML($("ip-local-bans"), `<div class="err-text">查询本地记录失败: ${esc(err.message)}</div>`);
     }
 
     // BTN IP profile
@@ -595,25 +631,266 @@
       const info = await api(`/api/btn/ip?ip=${encodeURIComponent(ip)}`);
       $("ip-btn-badge").textContent = "已获取";
       $("ip-btn-badge").className = "pill ok";
-      $("ip-btn-info").innerHTML = `<pre class="json-view">${esc(JSON.stringify(info, null, 2))}</pre>`;
+      renderBTNIPProfile(info);
     } catch (err) {
       $("ip-btn-badge").textContent = "不可用";
       $("ip-btn-badge").className = "pill";
-      $("ip-btn-info").innerHTML = `<div class="muted">${esc(err.message)}</div>`;
+      setSafeHTML($("ip-btn-info"), `<div class="muted">${esc(err.message)}</div>`);
     }
 
     // BTN Comments
     await loadBTNComments(ip);
   }
 
+  function renderBTNBanRows(records, limit) {
+    const list = Array.isArray(records) ? records : [];
+    const shown = limit > 0 ? list.slice(0, limit) : list;
+    if (shown.length === 0) {
+      return `<div class="empty-state">暂无社区封禁记录</div>`;
+    }
+    return `
+      <div class="btn-records-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>客户端 / 端口</th>
+              <th>规则 / 说明</th>
+              <th>种子 / 流量 / 进度</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${shown.map((r) => `
+              <tr>
+                <td style="white-space:nowrap;">${esc(fmtTime(r.populate_time || r.ban_time || r.time))}</td>
+                <td>
+                  <div>${esc(r.peer_client_name || "-")}</div>
+                  <div class="sub-line">
+                    ${r.peer_port ? `端口 ${esc(r.peer_port)}` : ""}
+                    ${r.peer_id ? ` · <code>${esc(r.peer_id)}</code>` : ""}
+                  </div>
+                </td>
+                <td>
+                  ${r.rule ? `<code>${esc(r.rule)}</code>` : `<span class="muted">-</span>`}
+                  ${r.description ? `<div class="sub-line">${esc(r.description)}</div>` : ""}
+                </td>
+                <td>
+                  <div>${r.torrent ? `<code>${esc(r.torrent)}</code>` : `<span class="muted">-</span>`}</div>
+                  <div class="sub-line">↑ ${fmtBytes(r.to_peer_traffic)} / ↓ ${fmtBytes(r.from_peer_traffic)} (${fmtPct(r.peer_progress)})</div>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderBTNSwarmRows(records, limit) {
+    const list = Array.isArray(records) ? records : [];
+    const shown = limit > 0 ? list.slice(0, limit) : list;
+    if (shown.length === 0) {
+      return `<div class="empty-state">暂无社区 Swarm 观测记录</div>`;
+    }
+    return `
+      <div class="btn-records-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>首次 / 最后观测</th>
+              <th>客户端 / 端口</th>
+              <th>种子 / 流量 / 进度</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${shown.map((r) => `
+              <tr>
+                <td style="white-space:nowrap;">
+                  <div>${esc(fmtTime(r.first_time_seen))}</div>
+                  <div class="sub-line">${esc(fmtTime(r.last_time_seen))}</div>
+                </td>
+                <td>
+                  <div>${esc(r.peer_client_name || "-")}</div>
+                  <div class="sub-line">${r.peer_port ? `端口 ${esc(r.peer_port)}` : "-"}</div>
+                </td>
+                <td>
+                  <div>${r.torrent ? `<code>${esc(r.torrent)}</code>` : `<span class="muted">-</span>`}</div>
+                  <div class="sub-line">↑ ${fmtBytes(r.to_peer_traffic)} / ↓ ${fmtBytes(r.from_peer_traffic)} (${fmtPct(r.peer_progress)})</div>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function openBTNRecordsModal(title, htmlContent) {
+    $("btn-records-title").textContent = title;
+    setSafeHTML($("btn-records-body"), htmlContent);
+    $("btn-records-modal").classList.remove("hidden");
+  }
+
+  function renderBTNIPProfile(rawInfo) {
+    const box = $("ip-btn-info");
+    const info = (rawInfo && typeof rawInfo === "object")
+      ? (rawInfo.lookup && rawInfo.lookup.activity ? rawInfo.lookup.activity : (rawInfo.data && typeof rawInfo.data === "object" && !Array.isArray(rawInfo.data) ? rawInfo.data : rawInfo))
+      : null;
+
+    if (!info || typeof info !== "object") {
+      setSafeHTML(box, `<div class="muted">BTN 社区暂无该 IP 的档案数据</div>`);
+      return;
+    }
+
+    const baseColor = safeHexColor(info.color);
+    const labelDetails = Array.isArray(info.label_details) ? info.label_details : [];
+    const labels = Array.isArray(info.labels) ? info.labels : [];
+
+    let labelsHTML = "";
+    if (labelDetails.length > 0) {
+      labelsHTML = labelDetails.map((d) => {
+        const c = safeHexColor(d && d.color) || baseColor;
+        const dotStyle = c ? ` style="background:${c};"` : "";
+        const metaParts = [];
+        if (d && d.type) metaParts.push(d.type);
+        if (d && d.source) metaParts.push(d.source);
+        const meta = metaParts.length ? `<span class="btn-label-meta">(${esc(metaParts.join(" / "))})</span>` : "";
+        return `<span class="btn-label-chip"><span class="btn-label-dot"${dotStyle}></span><span>${esc((d && d.name) || "-")}</span>${meta}</span>`;
+      }).join("");
+    } else if (labels.length > 0) {
+      labelsHTML = labels.map((l) => {
+        const dotStyle = baseColor ? ` style="background:${baseColor};"` : "";
+        return `<span class="btn-label-chip"><span class="btn-label-dot"${dotStyle}></span><span>${esc(l)}</span></span>`;
+      }).join("");
+    } else {
+      labelsHTML = `<span class="pill">暂无社区标签</span>`;
+    }
+
+    const bans = info.bans && typeof info.bans === "object" ? info.bans : null;
+    const swarms = info.swarms && typeof info.swarms === "object" ? info.swarms : null;
+    const traffic = info.traffic && typeof info.traffic === "object" ? info.traffic : null;
+    const torrents = info.torrents && typeof info.torrents === "object" ? info.torrents : null;
+
+    const statsCards = [];
+    if (bans) {
+      statsCards.push(`
+        <div class="btn-stat-card">
+          <div class="btn-stat-label">社区封禁次数</div>
+          <div class="btn-stat-val">${Number(bans.total || 0).toLocaleString()}</div>
+          <div class="btn-stat-sub">窗口：${esc(fmtDurationMs(bans.duration))}</div>
+        </div>
+      `);
+    }
+    if (swarms) {
+      statsCards.push(`
+        <div class="btn-stat-card">
+          <div class="btn-stat-label">Swarm 观测数</div>
+          <div class="btn-stat-val">${Number(swarms.total || 0).toLocaleString()}</div>
+          <div class="btn-stat-sub">下载 ${Number(swarms.concurrent_download_torrents_count || 0)} / 做种 ${Number(swarms.concurrent_seeding_torrents_count || 0)}</div>
+        </div>
+      `);
+    }
+    if (traffic) {
+      statsCards.push(`
+        <div class="btn-stat-card">
+          <div class="btn-stat-label">社区分享率</div>
+          <div class="btn-stat-val">${Number(traffic.share_ratio || 0).toFixed(2)}</div>
+          <div class="btn-stat-sub">↑ ${fmtBytes(traffic.to_peer_traffic)} / ↓ ${fmtBytes(traffic.from_peer_traffic)}</div>
+        </div>
+      `);
+    }
+    if (torrents) {
+      statsCards.push(`
+        <div class="btn-stat-card">
+          <div class="btn-stat-label">关联种子数</div>
+          <div class="btn-stat-val">${Number(torrents.count || 0).toLocaleString()}</div>
+          <div class="btn-stat-sub">窗口：${esc(fmtDurationMs(torrents.duration))}</div>
+        </div>
+      `);
+    }
+
+    const banRecords = bans && Array.isArray(bans.records) ? bans.records : [];
+    const swarmRecords = swarms && Array.isArray(swarms.records) ? swarms.records : [];
+    const hasBansTab = bans !== null;
+    const hasSwarmsTab = swarms !== null;
+    const defaultTab = hasBansTab ? "bans" : (hasSwarmsTab ? "swarms" : "");
+
+    let subtabsHTML = "";
+    if (hasBansTab || hasSwarmsTab) {
+      subtabsHTML = `
+        <div class="btn-subtabs">
+          <div class="btn-subtab-group">
+            ${hasBansTab ? `<button type="button" class="btn-subtab ${defaultTab === "bans" ? "active" : ""}" data-btn-subtab="bans">封禁记录 (${banRecords.length})</button>` : ""}
+            ${hasSwarmsTab ? `<button type="button" class="btn-subtab ${defaultTab === "swarms" ? "active" : ""}" data-btn-subtab="swarms">Swarm 记录 (${swarmRecords.length})</button>` : ""}
+          </div>
+          <button type="button" class="btn secondary sm hidden" id="btn-view-all-records">查看全部记录</button>
+        </div>
+        <div id="btn-subtab-panel"></div>
+      `;
+    }
+
+    const rawJSON = JSON.stringify(rawInfo, null, 2);
+    setSafeHTML(box, `
+      <div class="btn-profile">
+        <div class="btn-label-list">${labelsHTML}</div>
+        ${statsCards.length ? `<div class="btn-summary-grid">${statsCards.join("")}</div>` : ""}
+        ${subtabsHTML}
+        <details class="btn-raw-details">
+          <summary>查看原始 JSON 数据</summary>
+          <pre class="json-view">${esc(rawJSON)}</pre>
+        </details>
+      </div>
+    `);
+
+    const panel = box.querySelector("#btn-subtab-panel");
+    const viewAllBtn = box.querySelector("#btn-view-all-records");
+    const INLINE_LIMIT = 8;
+
+    const showSubtab = (key) => {
+      if (!panel) return;
+      box.querySelectorAll("[data-btn-subtab]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.btnSubtab === key);
+      });
+      if (key === "bans") {
+        setSafeHTML(panel, renderBTNBanRows(banRecords, INLINE_LIMIT));
+        if (viewAllBtn) {
+          if (banRecords.length > INLINE_LIMIT) {
+            viewAllBtn.textContent = `查看全部 ${banRecords.length} 条封禁记录`;
+            viewAllBtn.classList.remove("hidden");
+            viewAllBtn.onclick = () => openBTNRecordsModal(`BTN 社区封禁记录（共 ${banRecords.length} 条）`, renderBTNBanRows(banRecords, 0));
+          } else {
+            viewAllBtn.classList.add("hidden");
+          }
+        }
+      } else if (key === "swarms") {
+        setSafeHTML(panel, renderBTNSwarmRows(swarmRecords, INLINE_LIMIT));
+        if (viewAllBtn) {
+          if (swarmRecords.length > INLINE_LIMIT) {
+            viewAllBtn.textContent = `查看全部 ${swarmRecords.length} 条 Swarm 记录`;
+            viewAllBtn.classList.remove("hidden");
+            viewAllBtn.onclick = () => openBTNRecordsModal(`BTN 社区 Swarm 记录（共 ${swarmRecords.length} 条）`, renderBTNSwarmRows(swarmRecords, 0));
+          } else {
+            viewAllBtn.classList.add("hidden");
+          }
+        }
+      }
+    };
+
+    if (defaultTab) {
+      showSubtab(defaultTab);
+      box.querySelectorAll("[data-btn-subtab]").forEach((b) => {
+        b.addEventListener("click", () => showSubtab(b.dataset.btnSubtab));
+      });
+    }
+  }
+
   function renderIPLocalDetail(local) {
     const bans = local.bans || [];
     $("ip-bans-count").textContent = `${bans.length} 条`;
     if (bans.length === 0) {
-      $("ip-local-bans").innerHTML = `<div class="muted">本地暂无该 IP 的封禁记录</div>`;
+      setSafeHTML($("ip-local-bans"), `<div class="muted">本地暂无该 IP 的封禁记录</div>`);
     } else {
-      $("ip-local-bans").innerHTML = `
-        <table>
+      setSafeHTML($("ip-local-bans"), `        <table>
           <thead><tr><th>时间</th><th>模块 / 规则</th><th>客户端</th><th>种子 / 上传</th></tr></thead>
           <tbody>
             ${bans.slice(0, 15).map((b) => `
@@ -626,16 +903,15 @@
             `).join("")}
           </tbody>
         </table>
-      `;
+      `);
     }
 
     const swarm = local.swarm || [];
     $("ip-swarm-count").textContent = `${swarm.length} 条`;
     if (swarm.length === 0) {
-      $("ip-local-swarm").innerHTML = `<div class="muted">本地暂无 Swarm 观测记录（仅启用 BTN Swarm 上报时采集）</div>`;
+      setSafeHTML($("ip-local-swarm"), `<div class="muted">本地暂无 Swarm 观测记录（仅启用 BTN Swarm 上报时采集）</div>`);
     } else {
-      $("ip-local-swarm").innerHTML = `
-        <table>
+      setSafeHTML($("ip-local-swarm"), `        <table>
           <thead><tr><th>客户端 / PeerID</th><th>进度</th><th>累计上传 / 下载</th><th>最后观测</th></tr></thead>
           <tbody>
             ${swarm.slice(0, 15).map((s) => `
@@ -648,16 +924,15 @@
             `).join("")}
           </tbody>
         </table>
-      `;
+      `);
     }
 
     const pcb = local.pcb || [];
     $("ip-pcb-count").textContent = `${pcb.length} 条`;
     if (pcb.length === 0) {
-      $("ip-local-pcb").innerHTML = `<div class="muted">本地暂无该 IP 的 PCB 追踪记录</div>`;
+      setSafeHTML($("ip-local-pcb"), `<div class="muted">本地暂无该 IP 的 PCB 追踪记录</div>`);
     } else {
-      $("ip-local-pcb").innerHTML = `
-        <table>
+      setSafeHTML($("ip-local-pcb"), `        <table>
           <thead><tr><th>Key</th><th>累计追踪上传</th><th>上次进度</th><th>最后活跃</th></tr></thead>
           <tbody>
             ${pcb.slice(0, 15).map((p) => `
@@ -670,7 +945,7 @@
             `).join("")}
           </tbody>
         </table>
-      `;
+      `);
     }
   }
 
@@ -679,11 +954,10 @@
       const data = await api(`/api/btn/comments?scope=${encodeURIComponent(ip)}&page=0&size=20`);
       const list = Array.isArray(data) ? data : (data.content || data.items || data.data || []);
       if (!list || list.length === 0) {
-        $("ip-btn-comments").innerHTML = `<div class="muted">暂无社区评论</div>`;
+        setSafeHTML($("ip-btn-comments"), `<div class="muted">暂无社区评论</div>`);
         return;
       }
-      $("ip-btn-comments").innerHTML = list.map((c) => `
-        <div class="comment-item">
+      setSafeHTML($("ip-btn-comments"), list.map((c) => `        <div class="comment-item">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <div>
               <strong>${esc(c.author || c.user || "匿名")}</strong>
@@ -694,7 +968,7 @@
           </div>
           <div style="margin-top:4px;">${esc(c.content || c.comment || "")}</div>
         </div>
-      `).join("");
+      `).join(""));
 
       $("ip-btn-comments").querySelectorAll("[data-del-comment]").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -708,7 +982,7 @@
         });
       });
     } catch (err) {
-      $("ip-btn-comments").innerHTML = `<div class="muted">无法加载 BTN 评论: ${esc(err.message)}</div>`;
+      setSafeHTML($("ip-btn-comments"), `<div class="muted">无法加载 BTN 评论: ${esc(err.message)}</div>`);
     }
   }
 
@@ -729,7 +1003,7 @@
     const total = daily.reduce((s, d) => s + (d.count || 0), 0);
     $("chart-trend-total").textContent = `区间合计 ${total} 次`;
     if (daily.length === 0 || total === 0) {
-      box.innerHTML = `<div class="empty-state">该时间范围内暂无封禁记录</div>`;
+      setSafeHTML(box, `<div class="empty-state">该时间范围内暂无封禁记录</div>`);
       return;
     }
 
@@ -756,8 +1030,7 @@
       }
     });
 
-    box.innerHTML = `
-      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+    setSafeHTML(box, `      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
         <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#e2e8f0" />
         <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#cbd5e1" />
         <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" font-size="10" fill="#64748b">${maxVal}</text>
@@ -765,7 +1038,7 @@
         ${bars}
         ${labels}
       </svg>
-    `;
+    `);
   }
 
   function renderModuleDonut(modules) {
@@ -773,8 +1046,8 @@
     const legend = $("chart-modules-legend");
     const total = modules.reduce((s, m) => s + (m.count || 0), 0);
     if (modules.length === 0 || total === 0) {
-      box.innerHTML = `<div class="empty-state">暂无模块分布数据</div>`;
-      legend.innerHTML = "";
+      setSafeHTML(box, `<div class="empty-state">暂无模块分布数据</div>`);
+      legend.textContent = "";
       return;
     }
 
@@ -789,15 +1062,14 @@
       offset += len;
     });
 
-    box.innerHTML = `
-      <svg viewBox="0 0 180 180" style="max-width:190px;">
+    setSafeHTML(box, `      <svg viewBox="0 0 180 180" style="max-width:190px;">
         ${segs}
         <text x="${cx}" y="${cy - 4}" text-anchor="middle" font-size="18" font-weight="700" fill="#1e293b">${total}</text>
         <text x="${cx}" y="${cy + 14}" text-anchor="middle" font-size="11" fill="#64748b">总命中</text>
       </svg>
-    `;
+    `);
 
-    legend.innerHTML = modules.map((m, i) => {
+    setSafeHTML(legend, modules.map((m, i) => {
       const color = CHART_COLORS[i % CHART_COLORS.length];
       const pct = ((m.count / total) * 100).toFixed(1);
       return `
@@ -809,23 +1081,22 @@
           <span class="muted">${m.count} (${pct}%)</span>
         </div>
       `;
-    }).join("");
+    }).join(""));
   }
 
   function renderTopClientsBar(clients) {
     const box = $("chart-clients");
     if (clients.length === 0) {
-      box.innerHTML = `<div class="empty-state">暂无被封客户端统计</div>`;
+      setSafeHTML(box, `<div class="empty-state">暂无被封客户端统计</div>`);
       return;
     }
     const maxVal = Math.max(1, ...clients.map((c) => c.count));
-    box.innerHTML = clients.map((c) => `
-      <div class="bar-row">
+    setSafeHTML(box, clients.map((c) => `      <div class="bar-row">
         <div class="bar-label" title="${esc(c.name)}">${esc(c.name)}</div>
         <div class="bar-track"><div class="bar-fill" style="width:${((c.count / maxVal) * 100).toFixed(1)}%"></div></div>
         <div class="bar-val">${c.count}</div>
       </div>
-    `).join("");
+    `).join(""));
   }
 
   async function loadRanks() {
@@ -840,12 +1111,11 @@
     const tbody = $("ranks-tbody");
     const items = data.items || [];
     if (items.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">暂无封禁排行数据</td></tr>`;
+      setSafeHTML(tbody, `<tr><td colspan="7" class="empty-state">暂无封禁排行数据</td></tr>`);
       return;
     }
     const baseRank = (state.rankPage - 1) * (data.pageSize || 20);
-    tbody.innerHTML = items.map((r, i) => `
-      <tr>
+    setSafeHTML(tbody, items.map((r, i) => `      <tr>
         <td><strong>#${baseRank + i + 1}</strong></td>
         <td><button class="ip-link" data-goto-ip="${esc(r.ip)}">${esc(r.ip)}</button><div class="sub-line" data-geo-ip="${esc(r.ip)}"></div></td>
         <td><span class="pill err">${r.ban_count}</span></td>
@@ -857,7 +1127,7 @@
         </td>
         <td>${fmtTime(r.last_ban_at)}</td>
       </tr>
-    `).join("");
+    `).join(""));
 
     enrichGeoElements(tbody);
     tbody.querySelectorAll("[data-goto-ip]").forEach((el) => {
@@ -874,49 +1144,43 @@
     const customClient = r.custom_client_name_rules || [];
     const scripts = r.builtin_scripts || [];
 
-    $("rules-kpi-grid").innerHTML = `
-      <div class="kpi-card"><div class="kpi-label">内置默认规则</div><div class="kpi-value accent">${defPeer.length + defClient.length}</div></div>
+    setSafeHTML($("rules-kpi-grid"), `      <div class="kpi-card"><div class="kpi-label">内置默认规则</div><div class="kpi-value accent">${defPeer.length + defClient.length}</div></div>
       <div class="kpi-card"><div class="kpi-label">自定义黑名单</div><div class="kpi-value">${customPeer.length + customClient.length}</div></div>
       <div class="kpi-card"><div class="kpi-label">内置脚本规则</div><div class="kpi-value ok">${scripts.length}</div></div>
       <div class="kpi-card"><div class="kpi-label">连坐封禁 (AutoRange)</div><div class="kpi-value">${r.auto_range_ban ? "已开启" : "已关闭"}</div></div>
       <div class="kpi-card"><div class="kpi-label">BTN 拒绝 / 允许 IP</div><div class="kpi-value">${r.btn_deny_count || 0} / ${r.btn_allow_count || 0}</div></div>
       <div class="kpi-card"><div class="kpi-label">BTN 云端身份规则</div><div class="kpi-value">${r.btn_peer_identity_count || 0}</div></div>
-    `;
+    `);
 
     const pcb = r.pcb || {};
     $("rules-pcb-badge").textContent = pcb.Enabled ? "已启用" : "已关闭";
     $("rules-pcb-badge").className = pcb.Enabled ? "pill ok" : "pill";
-    $("rules-pcb-kv").innerHTML = `
-      <div><span class="k">最小检测体积</span><span class="v">${fmtBytes(pcb.MinimumSize)}</span></div>
+    setSafeHTML($("rules-pcb-kv"), `      <div><span class="k">最小检测体积</span><span class="v">${fmtBytes(pcb.MinimumSize)}</span></div>
       <div><span class="k">最大进度差</span><span class="v">${((pcb.MaximumDifference || 0) * 100).toFixed(1)}%</span></div>
       <div><span class="k">进度回退阈值</span><span class="v">${((pcb.RewindMaximumDifference || 0) * 100).toFixed(1)}%</span></div>
       <div><span class="k">超量下载拦截</span><span class="v">${pcb.BlockExcessiveClients ? `开启 (${pcb.ExcessiveThreshold}x)` : "关闭"}</span></div>
       <div><span class="k">IPv4 / IPv6 聚合前缀</span><span class="v">/${pcb.IPv4PrefixLength || 32} · /${pcb.IPv6PrefixLength || 56}</span></div>
       <div><span class="k">等待窗口 / 持久化</span><span class="v">${Math.round((pcb.MaxWaitDurationMs || 0) / 1000)}s / ${Math.round((pcb.PersistDurationMs || 0) / 86400000)}d</span></div>
-    `;
+    `);
 
-    $("rules-builtin-list").innerHTML = scripts.length
-      ? scripts.map((s) => `<span class="rule-chip">${esc(s)}</span>`).join("")
-      : `<span class="muted">已关闭内置脚本规则</span>`;
+    setSafeHTML($("rules-builtin-list"), scripts.length      ? scripts.map((s) => `<span class="rule-chip">${esc(s)}</span>`).join("")
+      : `<span class="muted">已关闭内置脚本规则</span>`);
 
-    $("rules-ext-kv").innerHTML = `
-      <div><span class="k">外部 IP 列表 URL</span><span class="v">${esc(r.external_ban_list_url || "未配置")}</span></div>
+    setSafeHTML($("rules-ext-kv"), `      <div><span class="k">外部 IP 列表 URL</span><span class="v">${esc(r.external_ban_list_url || "未配置")}</span></div>
       <div><span class="k">外部 IP 规则数</span><span class="v">${r.external_rule_count || 0}</span></div>
       <div><span class="k">BTN 状态</span><span class="v">${r.btn_enabled ? "已启用" : "未启用"}</span></div>
       <div><span class="k">BTN 宽容白名单 IP</span><span class="v">${r.btn_permissive_count || 0}</span></div>
-    `;
+    `);
 
-    $("rules-custom-peerid").innerHTML = customPeer.length
-      ? customPeer.map((x) => `<span class="rule-chip">${esc(x)}</span>`).join("")
-      : `<span class="muted">无自定义规则</span>`;
-    $("rules-custom-client").innerHTML = customClient.length
-      ? customClient.map((x) => `<span class="rule-chip">${esc(x)}</span>`).join("")
-      : `<span class="muted">无自定义规则</span>`;
+    setSafeHTML($("rules-custom-peerid"), customPeer.length      ? customPeer.map((x) => `<span class="rule-chip">${esc(x)}</span>`).join("")
+      : `<span class="muted">无自定义规则</span>`);
+    setSafeHTML($("rules-custom-client"), customClient.length      ? customClient.map((x) => `<span class="rule-chip">${esc(x)}</span>`).join("")
+      : `<span class="muted">无自定义规则</span>`);
 
     $("rules-def-peerid-count").textContent = defPeer.length;
     $("rules-def-client-count").textContent = defClient.length;
-    $("rules-def-peerid").innerHTML = defPeer.map((x) => `<span class="rule-chip">${esc(x)}</span>`).join("");
-    $("rules-def-client").innerHTML = defClient.map((x) => `<span class="rule-chip">${esc(x)}</span>`).join("");
+    setSafeHTML($("rules-def-peerid"), defPeer.map((x) => `<span class="rule-chip">${esc(x)}</span>`).join(""));
+    setSafeHTML($("rules-def-client"), defClient.map((x) => `<span class="rule-chip">${esc(x)}</span>`).join(""));
   }
 
   // ==================== 8. Settings (Form + JSON) ====================
@@ -1072,13 +1336,127 @@
     $("mb-ip").focus();
   }
 
-  // ==================== Navigation & Auto Refresh ====================
-  function switchTab(tab) {
+  // ==================== Navigation (Hash Router) & Auto Refresh ====================
+  const VALID_TABS = new Set([
+    "overview",
+    "active-bans",
+    "ban-logs",
+    "torrents",
+    "ip-lookup",
+    "metrics",
+    "rules",
+    "config",
+  ]);
+  let lastAppliedHash = "";
+
+  function buildRouteHash(tab, params = {}) {
+    const safeTab = VALID_TABS.has(tab) ? tab : "overview";
+    const qs = new URLSearchParams();
+    if (safeTab === "ip-lookup") {
+      const ip = (params.ip !== undefined ? params.ip : state.lookupIP || "").trim();
+      if (ip) qs.set("ip", ip);
+    } else if (safeTab === "ban-logs") {
+      const torrent = (params.torrent !== undefined ? params.torrent : state.logTorrentFilter || "").trim();
+      const label = (params.label !== undefined ? params.label : state.logTorrentLabel || "").trim();
+      if (torrent) {
+        qs.set("torrent", torrent);
+        if (label) qs.set("label", label);
+      }
+    }
+    const query = qs.toString();
+    return `#/${safeTab}${query ? "?" + query : ""}`;
+  }
+
+  function parseRouteHash(rawHash) {
+    const cleaned = String(rawHash || "").replace(/^#\/?/, "");
+    const qIdx = cleaned.indexOf("?");
+    const rawTab = (qIdx >= 0 ? cleaned.slice(0, qIdx) : cleaned).trim();
+    const qs = new URLSearchParams(qIdx >= 0 ? cleaned.slice(qIdx + 1) : "");
+    const tab = VALID_TABS.has(rawTab) ? rawTab : "overview";
+    return {
+      tab,
+      ip: (qs.get("ip") || "").trim(),
+      torrent: (qs.get("torrent") || "").trim(),
+      label: (qs.get("label") || "").trim(),
+    };
+  }
+
+  function closeAllModals() {
+    ["peers-modal", "detail-modal", "btn-records-modal", "manual-ban-modal"].forEach((id) => {
+      const el = $(id);
+      if (el) el.classList.add("hidden");
+    });
+  }
+
+  function applyTabUI(tab) {
     state.tab = tab;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
+  }
+
+  function switchTab(tab, opts = {}) {
+    const safeTab = VALID_TABS.has(tab) ? tab : "overview";
+    const fromHistory = Boolean(opts.fromHistory);
+    const replace = Boolean(opts.replace);
+
+    if (opts.ip !== undefined) {
+      state.lookupIP = String(opts.ip || "").trim();
+      $("ip-lookup-input").value = state.lookupIP;
+    }
+    if (opts.torrent !== undefined) {
+      state.logTorrentFilter = String(opts.torrent || "").trim();
+      state.logTorrentLabel = String(opts.label || state.logTorrentFilter || "").trim();
+      state.logPage = 1;
+    }
+
+    const targetHash = buildRouteHash(safeTab, opts);
+    if (!fromHistory) {
+      const baseURL = location.pathname + location.search + targetHash;
+      if (location.hash !== targetHash) {
+        if (replace) {
+          history.replaceState({ tab: safeTab }, "", baseURL);
+        } else {
+          history.pushState({ tab: safeTab }, "", baseURL);
+        }
+      } else if (replace) {
+        history.replaceState({ tab: safeTab }, "", baseURL);
+      }
+    }
+    lastAppliedHash = targetHash;
+
+    closeAllModals();
+    applyTabUI(safeTab);
+    if (!opts.skipLoad) {
+      refreshCurrentTab();
+    }
+  }
+
+  function syncFromLocationHash(force = false) {
+    const route = parseRouteHash(location.hash);
+    const canonicalHash = buildRouteHash(route.tab, route);
+    if (!force && lastAppliedHash === canonicalHash && state.tab === route.tab) {
+      return;
+    }
+    if (location.hash !== canonicalHash) {
+      history.replaceState({ tab: route.tab }, "", location.pathname + location.search + canonicalHash);
+    }
+    lastAppliedHash = canonicalHash;
+    state.lookupIP = route.tab === "ip-lookup" ? route.ip : state.lookupIP;
+    if (route.tab === "ip-lookup") {
+      $("ip-lookup-input").value = route.ip;
+    }
+    if (route.tab === "ban-logs") {
+      state.logTorrentFilter = route.torrent;
+      state.logTorrentLabel = route.label || route.torrent;
+      state.logPage = 1;
+    }
+    closeAllModals();
+    applyTabUI(route.tab);
     refreshCurrentTab();
   }
+
+  window.addEventListener("popstate", () => syncFromLocationHash(false));
+  window.addEventListener("hashchange", () => syncFromLocationHash(false));
 
   async function refreshCurrentTab() {
     if (!state.token) {
@@ -1178,10 +1556,7 @@
   $("log-search").addEventListener("keydown", (e) => { if (e.key === "Enter") { state.logPage = 1; loadBanLogs(); } });
   $("log-module").addEventListener("change", () => { state.logPage = 1; loadBanLogs(); });
   $("log-torrent-clear").addEventListener("click", () => {
-    state.logTorrentFilter = "";
-    state.logTorrentLabel = "";
-    state.logPage = 1;
-    loadBanLogs();
+    switchTab("ban-logs", { torrent: "", label: "" });
   });
   $("log-page-prev").addEventListener("click", () => { if (state.logPage > 1) { state.logPage--; loadBanLogs(); } });
   $("log-page-next").addEventListener("click", () => { state.logPage++; loadBanLogs(); });
@@ -1193,8 +1568,12 @@
   $("torrent-page-next").addEventListener("click", () => { state.torrentPage++; loadTorrentStats(); });
 
   // IP Lookup & BTN Comments
-  $("ip-lookup-btn").addEventListener("click", () => loadIPLookup($("ip-lookup-input").value));
-  $("ip-lookup-input").addEventListener("keydown", (e) => { if (e.key === "Enter") loadIPLookup($("ip-lookup-input").value); });
+  const triggerIPLookup = () => {
+    const ip = $("ip-lookup-input").value.trim();
+    switchTab("ip-lookup", { ip });
+  };
+  $("ip-lookup-btn").addEventListener("click", triggerIPLookup);
+  $("ip-lookup-input").addEventListener("keydown", (e) => { if (e.key === "Enter") triggerIPLookup(); });
   $("comment-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!state.lookupIP) return;
@@ -1236,6 +1615,7 @@
   // Modals close
   $("peers-modal-close").addEventListener("click", () => $("peers-modal").classList.add("hidden"));
   $("detail-modal-close").addEventListener("click", () => $("detail-modal").classList.add("hidden"));
+  $("btn-records-close").addEventListener("click", () => $("btn-records-modal").classList.add("hidden"));
   $("manual-ban-close").addEventListener("click", () => $("manual-ban-modal").classList.add("hidden"));
   $("manual-ban-cancel").addEventListener("click", () => $("manual-ban-modal").classList.add("hidden"));
 
@@ -1260,9 +1640,23 @@
 
   // Boot
   setupAutoRefresh();
+  const initialRoute = parseRouteHash(location.hash);
+  const initialHash = buildRouteHash(initialRoute.tab, initialRoute);
+  if (location.hash !== initialHash) {
+    history.replaceState({ tab: initialRoute.tab }, "", location.pathname + location.search + initialHash);
+  }
+  lastAppliedHash = initialHash;
+  if (initialRoute.tab === "ip-lookup") {
+    state.lookupIP = initialRoute.ip;
+    $("ip-lookup-input").value = initialRoute.ip;
+  } else if (initialRoute.tab === "ban-logs") {
+    state.logTorrentFilter = initialRoute.torrent;
+    state.logTorrentLabel = initialRoute.label || initialRoute.torrent;
+  }
+  applyTabUI(initialRoute.tab);
   if (!state.token) {
     showTokenModal();
   } else {
-    loadOverview();
+    refreshCurrentTab();
   }
 })();

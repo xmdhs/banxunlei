@@ -8,7 +8,7 @@
   - 内置与 Java 版 `profile.yml` 对齐的默认 `PeerIDBlacklist`（16 条）与 `ClientNameBlacklist`（23 条）规则，支持 PBH JSON 字符串匹配器（`STARTS_WITH` / `ENDS_WITH` / `CONTAINS` / `EQUALS` / `LENGTH` / `REGEX` 及条件 `if/hit/miss`）。
   - 原生 Go 实现 Java 版 4 个内置规则脚本（`2e0-61ff-fe`、`dot-1-ipv6-tr296`、`gopeed-random-peerid`、`name-id-verify`）。
   - 实现 `ProgressCheatBlocker`（增量上传追踪、超额下载、进度回退、进度差值 + 延迟封禁窗口、持久化恢复与过期清理）。
-  - 已移除原版重叠的 `BanPeerIdReg`、`BanClientReg` 正则层，将 `-XL`、`Xunlei`、`anacrolix/torrent`、`go.torrent dev` 统一并入默认黑名单，并保留可选 `ExternalBanListURL` 与自动网段封禁（IPv4 `/24`、IPv6 `/48`）。
+  - 已移除旧版 Go 规则层与遗留条目，默认黑名单严格与 Java 版 `PeerBanHelper` 保持 1:1 对齐，并保留自定义黑名单、可选 `ExternalBanListURL` 与自动网段封禁（IPv4 `/24`、IPv6 `/48`）。
 - **BTN 协同网络支持（基于 BTN-Spec 2.0.1 / PeerBanHelper）**：
   - 协议协商（`config` / `reconfigure`）、PoW 验证码自动求解、心跳与公网 IP 识别（`heartbeat`）。
   - 云端规则同步：`ip_allowlist`（命中后自动解封）、`ip_permissivelist`、`ip_denylist`、`rule_peer_identity`。
