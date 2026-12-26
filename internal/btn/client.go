@@ -42,6 +42,7 @@ type Options struct {
 	SubmitSwarm       bool
 	SubmitPrivate     bool
 	AppVersion        string
+	ReportHistory     *ReportHistory
 	OnAllowListUpdate func(allowList *rules.IPList)
 }
 
@@ -115,7 +116,9 @@ type Client struct {
 	configResult    string
 	powEndpoint     string
 	abilityStatuses map[string]AbilityStatus
+	abilityConfigs  map[string]baseAbilityConfig
 	ipQuery         *IPQueryClient
+	reportHistory   *ReportHistory
 
 	allowList      atomic.Pointer[rules.IPList]
 	permissiveList atomic.Pointer[rules.IPList]
@@ -138,6 +141,10 @@ func NewClient(ctx context.Context, opts Options, st *store.Store) (*Client, err
 	ua := fmt.Sprintf("banxunlei/%s (%s/%s) BTN-Protocol/%s BTN-Protocol-Version/%d",
 		opts.AppVersion, runtime.GOOS, runtime.GOARCH, ProtocolReadableVersion, ProtocolImplVersion)
 
+	hist := opts.ReportHistory
+	if hist == nil {
+		hist = NewReportHistory(DefaultReportHistoryCapacity)
+	}
 	c := &Client{
 		opts:            opts,
 		store:           st,
@@ -145,6 +152,8 @@ func NewClient(ctx context.Context, opts Options, st *store.Store) (*Client, err
 		installationID:  instID,
 		userAgent:       ua,
 		abilityStatuses: make(map[string]AbilityStatus),
+		abilityConfigs:  make(map[string]baseAbilityConfig),
+		reportHistory:   hist,
 	}
 	c.allowList.Store(rules.NewEmptyIPList())
 	c.permissiveList.Store(rules.NewEmptyIPList())
@@ -293,6 +302,7 @@ func (c *Client) configure(ctx context.Context) bool {
 		c.powEndpoint = ""
 	}
 	c.abilityStatuses = make(map[string]AbilityStatus)
+	c.abilityConfigs = make(map[string]baseAbilityConfig)
 	c.ipQuery = nil
 	c.mu.Unlock()
 
@@ -364,18 +374,24 @@ func (c *Client) startAbilities(parent, ctx context.Context, raw map[string]json
 		})
 	}
 
-	if ac, ok := parseBase("submit_bans"); ok && c.CanSubmitBans(false) {
-		c.setAbilityStatus(AbilityStatus{Name: "submit_bans", Enabled: true, LastSuccess: true, LastMessage: "Standby"})
-		go c.runScheduled(ctx, ac.Interval, ac.RandomInitialDelay, false, func() {
-			c.submitBans(ctx, ac)
-		})
+	if ac, ok := parseBase("submit_bans"); ok {
+		c.setAbilityConfig("submit_bans", ac)
+		if c.CanSubmitBans(false) {
+			c.setAbilityStatus(AbilityStatus{Name: "submit_bans", Enabled: true, LastSuccess: true, LastMessage: "Standby"})
+			go c.runScheduled(ctx, ac.Interval, ac.RandomInitialDelay, false, func() {
+				c.submitBans(ctx, ac)
+			})
+		}
 	}
 
-	if ac, ok := parseBase("submit_swarm"); ok && c.CanSubmitSwarm(false) {
-		c.setAbilityStatus(AbilityStatus{Name: "submit_swarm", Enabled: true, LastSuccess: true, LastMessage: "Standby"})
-		go c.runScheduled(ctx, ac.Interval, ac.RandomInitialDelay, false, func() {
-			c.submitSwarm(ctx, ac)
-		})
+	if ac, ok := parseBase("submit_swarm"); ok {
+		c.setAbilityConfig("submit_swarm", ac)
+		if c.CanSubmitSwarm(false) {
+			c.setAbilityStatus(AbilityStatus{Name: "submit_swarm", Enabled: true, LastSuccess: true, LastMessage: "Standby"})
+			go c.runScheduled(ctx, ac.Interval, ac.RandomInitialDelay, false, func() {
+				c.submitSwarm(ctx, ac)
+			})
+		}
 	}
 
 	if ac, ok := parseBase("reconfigure"); ok {
@@ -728,13 +744,23 @@ func (c *Client) submitBans(ctx context.Context, ac baseAbilityConfig) {
 	for {
 		records, err := c.store.ReportableBans(ctx, cursor, 100, c.opts.SubmitPrivate)
 		if err != nil {
-			c.setAbilityStatus(AbilityStatus{Name: "submit_bans", Enabled: true, LastSuccess: false, LastMessage: err.Error(), LastUpdateAt: time.Now().UnixMilli()})
+			nowMs := time.Now().UnixMilli()
+			c.reportHistory.Add(ReportRecord{
+				Time:    nowMs,
+				Type:    "submit_bans",
+				Success: false,
+				Count:   0,
+				Message: err.Error(),
+				Cursor:  cursor,
+			})
+			c.setAbilityStatus(AbilityStatus{Name: "submit_bans", Enabled: true, LastSuccess: false, LastMessage: err.Error(), LastUpdateAt: nowMs})
 			return
 		}
 		if len(records) == 0 {
 			break
 		}
 		bans := make([]btnBanDTO, 0, len(records))
+		items := make([]ReportItemSummary, 0, min(len(records), maxReportItemsPerRecord))
 		for _, r := range records {
 			bans = append(bans, btnBanDTO{
 				BanAt:              r.BanAt,
@@ -756,15 +782,51 @@ func (c *Client) submitBans(ctx context.Context, ac baseAbilityConfig) {
 				StructuredData:     r.StructuredData,
 				DownloaderType:     "qBittorrent",
 			})
+			if len(items) < maxReportItemsPerRecord {
+				items = append(items, ReportItemSummary{
+					PeerIP:           r.PeerIP,
+					PeerPort:         r.PeerPort,
+					PeerClientName:   r.PeerClientName,
+					PeerID:           r.PeerID,
+					Module:           r.Module,
+					Rule:             r.Rule,
+					TorrentIsPrivate: r.TorrentIsPrivate,
+					PeerProgress:     r.PeerProgress,
+					ToPeerTraffic:    r.ToPeerTraffic,
+					FromPeerTraffic:  r.FromPeerTraffic,
+				})
+			}
 		}
+		batchStart := time.Now()
 		if err := c.postGzipJSON(ctx, ac, map[string]any{"bans": bans}); err != nil {
 			// BTN-Spec: do not advance cursor on failure; retry on next window.
-			c.setAbilityStatus(AbilityStatus{Name: "submit_bans", Enabled: true, LastSuccess: false, LastMessage: err.Error(), LastUpdateAt: time.Now().UnixMilli()})
+			nowMs := time.Now().UnixMilli()
+			c.reportHistory.Add(ReportRecord{
+				Time:       nowMs,
+				Type:       "submit_bans",
+				Success:    false,
+				Count:      len(bans),
+				DurationMs: time.Since(batchStart).Milliseconds(),
+				Message:    err.Error(),
+				Cursor:     cursor,
+				Items:      items,
+			})
+			c.setAbilityStatus(AbilityStatus{Name: "submit_bans", Enabled: true, LastSuccess: false, LastMessage: err.Error(), LastUpdateAt: nowMs})
 			return
 		}
 		cursor = records[len(records)-1].ID
 		_ = c.store.SetMeta(ctx, "btn.submit_bans.cursor", strconv.FormatInt(cursor, 10))
 		totalSent += len(records)
+		c.reportHistory.Add(ReportRecord{
+			Time:       time.Now().UnixMilli(),
+			Type:       "submit_bans",
+			Success:    true,
+			Count:      len(bans),
+			DurationMs: time.Since(batchStart).Milliseconds(),
+			Message:    fmt.Sprintf("Reported %d bans (cursor %d)", len(bans), cursor),
+			Cursor:     cursor,
+			Items:      items,
+		})
 		if len(records) < 100 {
 			break
 		}
@@ -809,13 +871,22 @@ func (c *Client) submitSwarm(ctx context.Context, ac baseAbilityConfig) {
 	for {
 		records, err := c.store.PendingSwarms(ctx, batchSize, c.opts.SubmitPrivate)
 		if err != nil {
-			c.setAbilityStatus(AbilityStatus{Name: "submit_swarm", Enabled: true, LastSuccess: false, LastMessage: err.Error(), LastUpdateAt: time.Now().UnixMilli()})
+			nowMs := time.Now().UnixMilli()
+			c.reportHistory.Add(ReportRecord{
+				Time:    nowMs,
+				Type:    "submit_swarm",
+				Success: false,
+				Count:   0,
+				Message: err.Error(),
+			})
+			c.setAbilityStatus(AbilityStatus{Name: "submit_swarm", Enabled: true, LastSuccess: false, LastMessage: err.Error(), LastUpdateAt: nowMs})
 			return
 		}
 		if len(records) == 0 {
 			break
 		}
 		swarms := make([]btnSwarmDTO, 0, len(records))
+		items := make([]ReportItemSummary, 0, min(len(records), maxReportItemsPerRecord))
 		acks := make([]store.SwarmAck, 0, len(records))
 		for _, r := range records {
 			acks = append(acks, store.SwarmAck{
@@ -850,13 +921,45 @@ func (c *Client) submitSwarm(ctx context.Context, ac baseAbilityConfig) {
 				LastTimeSeen:          r.LastTimeSeen,
 				PeerLastFlags:         r.PeerLastFlags,
 			})
+			if len(items) < maxReportItemsPerRecord {
+				items = append(items, ReportItemSummary{
+					PeerIP:           r.PeerIP,
+					PeerPort:         r.PeerPort,
+					PeerClientName:   r.PeerClientName,
+					PeerID:           r.PeerID,
+					TorrentIsPrivate: r.TorrentIsPrivate,
+					PeerProgress:     r.PeerProgress,
+					ToPeerTraffic:    r.ToPeerTrafficOffset,
+					FromPeerTraffic:  r.FromPeerTrafficOffset,
+				})
+			}
 		}
 		if len(swarms) > 0 {
+			batchStart := time.Now()
 			if err := c.postGzipJSON(ctx, ac, map[string]any{"swarms": swarms}); err != nil {
-				c.setAbilityStatus(AbilityStatus{Name: "submit_swarm", Enabled: true, LastSuccess: false, LastMessage: err.Error(), LastUpdateAt: time.Now().UnixMilli()})
+				nowMs := time.Now().UnixMilli()
+				c.reportHistory.Add(ReportRecord{
+					Time:       nowMs,
+					Type:       "submit_swarm",
+					Success:    false,
+					Count:      len(swarms),
+					DurationMs: time.Since(batchStart).Milliseconds(),
+					Message:    err.Error(),
+					Items:      items,
+				})
+				c.setAbilityStatus(AbilityStatus{Name: "submit_swarm", Enabled: true, LastSuccess: false, LastMessage: err.Error(), LastUpdateAt: nowMs})
 				return
 			}
 			totalSent += len(swarms)
+			c.reportHistory.Add(ReportRecord{
+				Time:       time.Now().UnixMilli(),
+				Type:       "submit_swarm",
+				Success:    true,
+				Count:      len(swarms),
+				DurationMs: time.Since(batchStart).Milliseconds(),
+				Message:    fmt.Sprintf("Reported %d swarm peers", len(swarms)),
+				Items:      items,
+			})
 		}
 		if err := c.store.MarkSwarmsReported(ctx, acks); err != nil {
 			c.setAbilityStatus(AbilityStatus{Name: "submit_swarm", Enabled: true, LastSuccess: false, LastMessage: err.Error(), LastUpdateAt: time.Now().UnixMilli()})
@@ -1093,6 +1196,12 @@ func (c *Client) setConfigState(ok bool, msg string) {
 func (c *Client) setAbilityStatus(st AbilityStatus) {
 	c.mu.Lock()
 	c.abilityStatuses[st.Name] = st
+	c.mu.Unlock()
+}
+
+func (c *Client) setAbilityConfig(name string, ac baseAbilityConfig) {
+	c.mu.Lock()
+	c.abilityConfigs[name] = ac
 	c.mu.Unlock()
 }
 

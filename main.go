@@ -38,9 +38,10 @@ type appState struct {
 	wake       chan struct{}
 	mu         sync.RWMutex
 	cfg        Config
-	qbit       *qbittorrent.Qbit
-	btnClient  *btn.Client
-	eng        *engine.Engine
+	qbit          *qbittorrent.Qbit
+	btnClient     *btn.Client
+	reportHistory *btn.ReportHistory
+	eng           *engine.Engine
 	store      *store.Store
 	webServer  *web.Server
 	httpClient *http.Client
@@ -109,6 +110,7 @@ func (a *appState) initBTN(ctx context.Context, cfg Config) (*btn.Client, error)
 		SubmitSwarm:   cfg.BTN.SubmitSwarm,
 		SubmitPrivate: cfg.BTN.SubmitPrivate,
 		AppVersion:    appVersion,
+		ReportHistory: a.reportHistory,
 		OnAllowListUpdate: func(allowList *rules.IPList) {
 			a.operations.Lock()
 			defer a.operations.Unlock()
@@ -231,11 +233,12 @@ func main() {
 	defer st.Close()
 
 	app := &appState{
-		cfg:        cfg,
-		store:      st,
-		httpClient: &http.Client{Timeout: 20 * time.Second},
-		rootCtx:    ctx,
-		wake:       make(chan struct{}, 1),
+		cfg:           cfg,
+		store:         st,
+		reportHistory: btn.NewReportHistory(btn.DefaultReportHistoryCapacity),
+		httpClient:    &http.Client{Timeout: 20 * time.Second},
+		rootCtx:       ctx,
+		wake:          make(chan struct{}, 1),
 	}
 
 	btnClient, err := app.initBTN(ctx, cfg)

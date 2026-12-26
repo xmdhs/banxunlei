@@ -269,6 +269,144 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 	if got := submittedSwarms.Load(); got != 1 {
 		t.Fatalf("expected exactly 1 swarm peer submitted, got %d", got)
 	}
+
+	// Wait briefly for in-memory history and store acks to finalize
+	var rs ReportStatus
+	for time.Now().Before(deadline) {
+		rs = c.ReportStatus(ctx, "")
+		if rs.TotalStored >= 2 && rs.Bans.PendingCount == 0 && rs.Swarm.PendingCount == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !rs.BTNEnabled || !rs.ConfigSuccess || !rs.SubmitBansEnabled || !rs.SubmitSwarmEnabled || !rs.Authenticated {
+		t.Fatalf("unexpected report status flags: %+v", rs)
+	}
+	if !rs.Bans.Active || rs.Bans.SessionSent != 1 || rs.Bans.SessionBatches != 1 || rs.Bans.SessionFailures != 0 || rs.Bans.PendingCount != 0 || rs.Bans.Cursor == 0 {
+		t.Fatalf("unexpected bans channel status: %+v", rs.Bans)
+	}
+	if !rs.Swarm.Active || rs.Swarm.SessionSent != 1 || rs.Swarm.SessionBatches != 1 || rs.Swarm.SessionFailures != 0 || rs.Swarm.PendingCount != 0 {
+		t.Fatalf("unexpected swarm channel status: %+v", rs.Swarm)
+	}
+	if rs.TotalStored != 2 || len(rs.Records) != 2 {
+		t.Fatalf("expected 2 in-memory report records, got total=%d len=%d", rs.TotalStored, len(rs.Records))
+	}
+	bansOnly := c.ReportStatus(ctx, "submit_bans")
+	if len(bansOnly.Records) != 1 || bansOnly.Records[0].Type != "submit_bans" || !bansOnly.Records[0].Success || len(bansOnly.Records[0].Items) != 1 || bansOnly.Records[0].Items[0].PeerIP != "203.0.113.10" {
+		t.Fatalf("unexpected submit_bans filtered records: %+v", bansOnly.Records)
+	}
+	swarmOnly := c.ReportStatus(ctx, "submit_swarm")
+	if len(swarmOnly.Records) != 1 || swarmOnly.Records[0].Type != "submit_swarm" || !swarmOnly.Records[0].Success || len(swarmOnly.Records[0].Items) != 1 || swarmOnly.Records[0].Items[0].PeerIP != "1.1.1.1" {
+		t.Fatalf("unexpected submit_swarm filtered records: %+v", swarmOnly.Records)
+	}
+}
+
+func TestReportHistoryRingBuffer(t *testing.T) {
+	h := NewReportHistory(3)
+	manyItems := make([]ReportItemSummary, 60)
+	for i := range manyItems {
+		manyItems[i] = ReportItemSummary{PeerIP: fmt.Sprintf("10.0.0.%d", i+1), PeerPort: 6881}
+	}
+	h.Add(ReportRecord{Type: "submit_bans", Success: true, Count: 60, Items: manyItems, Message: "batch 1"})
+	h.Add(ReportRecord{Type: "submit_swarm", Success: true, Count: 5, Message: "batch 2"})
+	h.Add(ReportRecord{Type: "submit_bans", Success: false, Count: 2, Message: "HTTP 500"})
+	h.Add(ReportRecord{Type: "submit_swarm", Success: true, Count: 7, Message: "batch 4"})
+	h.Add(ReportRecord{Type: "submit_bans", Success: true, Count: 3, Message: "batch 5"})
+
+	if h.Capacity() != 3 || h.Len() != 3 {
+		t.Fatalf("expected capacity=3 len=3, got %d/%d", h.Capacity(), h.Len())
+	}
+	all := h.List("")
+	if len(all) != 3 || all[0].ID != 5 || all[1].ID != 4 || all[2].ID != 3 {
+		t.Fatalf("expected newest-first IDs [5,4,3], got %+v", all)
+	}
+	sent, batches, failures := h.Stats("submit_bans")
+	if sent != 63 || batches != 3 || failures != 1 {
+		t.Fatalf("unexpected submit_bans stats: sent=%d batches=%d failures=%d", sent, batches, failures)
+	}
+	sSent, sBatches, sFail := h.Stats("submit_swarm")
+	if sSent != 12 || sBatches != 2 || sFail != 0 {
+		t.Fatalf("unexpected submit_swarm stats: sent=%d batches=%d failures=%d", sSent, sBatches, sFail)
+	}
+
+	// Verify truncation of items per record
+	h2 := NewReportHistory(2)
+	h2.Add(ReportRecord{Type: "submit_bans", Success: true, Count: 60, Items: manyItems})
+	got := h2.List("submit_bans")
+	if len(got) != 1 || len(got[0].Items) != maxReportItemsPerRecord {
+		t.Fatalf("expected items truncated to %d, got %d", maxReportItemsPerRecord, len(got[0].Items))
+	}
+}
+
+func TestBTNClientReportFailureRecorded(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ping/config":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"min_protocol_version": 20,
+				"max_protocol_version": 25,
+				"ability": map[string]any{
+					"submit_bans": map[string]any{
+						"endpoint":             srv.URL + "/ping/submit_bans",
+						"interval":             60000,
+						"random_initial_delay": 10,
+					},
+				},
+			})
+		case "/ping/submit_bans":
+			http.Error(w, "upstream failure", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "fail_test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := t.Context()
+	if _, err := st.InsertBan(ctx, store.BanRecord{
+		BanAt:      time.Now().UnixMilli(),
+		ExpireAt:   time.Now().Add(time.Hour).UnixMilli(),
+		Reportable: true,
+		PeerIP:     "198.51.100.7",
+		PeerPort:   6881,
+		Module:     "banxunlei.peer-id-blacklist",
+		Rule:       "STARTS_WITH:-XL",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := NewClient(ctx, Options{
+		Enabled:   true,
+		ConfigURL: srv.URL + "/ping/config",
+		Submit:    true,
+	}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Start(ctx)
+	defer c.Stop()
+
+	deadline := time.Now().Add(5 * time.Second)
+	var rs ReportStatus
+	for time.Now().Before(deadline) {
+		rs = c.ReportStatus(ctx, "submit_bans")
+		if len(rs.Records) >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(rs.Records) == 0 {
+		t.Fatalf("expected failed report record to be recorded")
+	}
+	rec := rs.Records[0]
+	if rec.Success || rec.Count != 1 || rs.Bans.SessionFailures < 1 || rs.Bans.PendingCount != 1 {
+		t.Fatalf("unexpected failure report state: rec=%+v bans=%+v", rec, rs.Bans)
+	}
 }
 
 func TestDisabledIgnoresCachedRules(t *testing.T) {

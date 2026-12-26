@@ -104,6 +104,7 @@ func NewServerWithBasePath(listen, token, basePath string, st *store.Store, hook
 	mux.Handle("POST /api/geoip/batch", s.auth(http.HandlerFunc(s.handleGeoIPBatch)))
 
 	mux.Handle("GET /api/btn/status", s.auth(http.HandlerFunc(s.handleBTNStatus)))
+	mux.Handle("GET /api/btn/report-status", s.auth(http.HandlerFunc(s.handleBTNReportStatus)))
 	mux.Handle("GET /api/btn/rules", s.auth(http.HandlerFunc(s.handleBTNRules)))
 	mux.Handle("GET /api/btn/ip", s.auth(http.HandlerFunc(s.handleBTNQueryIP)))
 	mux.Handle("GET /api/btn/lookup", s.auth(http.HandlerFunc(s.handleBTNLookup)))
@@ -420,6 +421,20 @@ func (s *Server) handleBTNStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, c.Status())
+}
+
+func (s *Server) handleBTNReportStatus(w http.ResponseWriter, r *http.Request) {
+	var c *btn.Client
+	if s.hooks.GetBTNClient != nil {
+		c = s.hooks.GetBTNClient()
+	}
+	filterType := strings.TrimSpace(r.URL.Query().Get("type"))
+	switch filterType {
+	case "", "submit_bans", "submit_swarm":
+	default:
+		filterType = ""
+	}
+	writeJSON(w, http.StatusOK, c.ReportStatus(r.Context(), filterType))
 }
 
 func (s *Server) handleBTNRules(w http.ResponseWriter, r *http.Request) {

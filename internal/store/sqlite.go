@@ -421,6 +421,16 @@ LIMIT ?
 	return list, rows.Err()
 }
 
+func (s *Store) CountPendingReportableBans(ctx context.Context, afterID int64, allowPrivate bool) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*)
+FROM ban_history
+WHERE reportable = 1 AND id > ? AND (torrent_is_private = 0 OR ?)
+`, afterID, allowPrivate).Scan(&n)
+	return n, err
+}
+
 func (s *Store) CountStats(ctx context.Context, nowMs, todayStartMs int64) (activeIPs, totalBans, todayBans int64, err error) {
 	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT peer_ip) FROM ban_history WHERE unbanned = 0 AND expire_at > ?`, nowMs).Scan(&activeIPs); err != nil {
 		return
@@ -758,6 +768,16 @@ LIMIT ?
 		list = append(list, r)
 	}
 	return list, rows.Err()
+}
+
+func (s *Store) CountPendingSwarms(ctx context.Context, allowPrivate bool) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*)
+FROM swarm_tracker
+WHERE dirty = 1 AND (torrent_is_private = 0 OR ?)
+`, allowPrivate).Scan(&n)
+	return n, err
 }
 
 func (s *Store) MarkSwarmsReported(ctx context.Context, acks []SwarmAck) error {

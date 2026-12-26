@@ -110,6 +110,9 @@ func TestExtendedWebUIEndpoints(t *testing.T) {
 	if rec := doReq(http.MethodGet, "/api/btn/rules?category=deny&page=1&pageSize=20", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"category":"deny"`) {
 		t.Fatalf("btn rules status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	if rec := doReq(http.MethodGet, "/api/btn/report-status", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"records":[]`) {
+		t.Fatalf("btn report-status status=%d body=%s", rec.Code, rec.Body.String())
+	}
 
 	// 2. Filtered bans
 	rec := doReq(http.MethodGet, "/api/bans?active=1&module=PeerIDBlacklist&sort=to_peer_traffic&order=desc", nil)
@@ -261,5 +264,12 @@ func TestStaticVendorLitAndSecurityHeaders(t *testing.T) {
 	srv.srv.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for /js/pages/btn-rules.js, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/js/pages/btn-report.js", nil)
+	rec = httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "bxl-btn-report") {
+		t.Fatalf("expected 200 for /js/pages/btn-report.js, got %d", rec.Code)
 	}
 }

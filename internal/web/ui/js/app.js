@@ -15,6 +15,7 @@ import "./pages/ip-lookup.js";
 import "./pages/metrics.js";
 import "./pages/rules.js";
 import "./pages/btn-rules.js";
+import "./pages/btn-report.js";
 import "./pages/config.js";
 
 const TABS = [
@@ -26,6 +27,7 @@ const TABS = [
   { id: "metrics", label: "统计与排行" },
   { id: "rules", label: "规则总览" },
   { id: "btn-rules", label: "BTN 规则" },
+  { id: "btn-report", label: "上报状态" },
   { id: "config", label: "设置" },
 ];
 
@@ -176,7 +178,11 @@ export class BxlApp extends LightElement {
     if (this.autoRefreshMs > 0) {
       this._timer = setInterval(() => {
         if (!this.hasToken || document.hidden) return;
-        if (this.tab === "overview" || this.tab === "active-bans") {
+        if (
+          this.tab === "overview" ||
+          this.tab === "active-bans" ||
+          this.tab === "btn-report"
+        ) {
           this.refreshTick++;
         }
       }, this.autoRefreshMs);
@@ -346,6 +352,8 @@ export class BxlApp extends LightElement {
             .refreshTick=${this.refreshTick}
           ></bxl-btn-rules>
         `;
+      case "btn-report":
+        return html`<bxl-btn-report .refreshTick=${this.refreshTick}></bxl-btn-report>`;
       case "config":
         return html`<bxl-config .refreshTick=${this.refreshTick}></bxl-config>`;
       default:
