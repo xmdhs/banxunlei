@@ -1,0 +1,56 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Install SQLite3 development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc pkg-config libsqlite3-dev
+
+      - name: Run unit tests (CGO dynamic libsqlite3)
+        env:
+          CGO_ENABLED: '1'
+        run: go test -v -tags "libsqlite3" ./...
+
+      - name: Build binary (CGO dynamic libsqlite3)
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          go build -tags "libsqlite3" -trimpath \
+            -ldflags "-s -w -X main.appVersion=${VERSION}" \
+            -o "banxunlei-linux-${{ matrix.arch }}" .
+          ldd "banxunlei-linux-${{ matrix.arch }}" | grep -i sqlite
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: banxunlei-linux-${{ matrix.arch }}
+          path: banxunlei-linux-${{ matrix.arch }}

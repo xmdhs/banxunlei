@@ -1,0 +1,239 @@
+package engine
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/xmdhs/banxunlei/internal/btn"
+	"github.com/xmdhs/banxunlei/internal/rules"
+	"github.com/xmdhs/banxunlei/internal/store"
+	"github.com/xmdhs/banxunlei/qbittorrent"
+)
+
+type fakeQB struct {
+	mu        sync.Mutex
+	banned    []string
+	peer      qbittorrent.Peer
+	private   *bool
+	failWrite bool
+	writes    int
+}
+
+func (f *fakeQB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	enc := json.NewEncoder(w)
+	switch r.URL.Path {
+	case "/api/v2/auth/login":
+		w.Write([]byte("Ok."))
+	case "/api/v2/app/preferences":
+		enc.Encode(map[string]string{"banned_IPs": strings.Join(f.banned, "\n")})
+	case "/api/v2/app/setPreferences":
+		f.writes++
+		if f.failWrite {
+			http.Error(w, "busy", 503)
+			return
+		}
+		var data struct {
+			IPs *string `json:"banned_IPs"`
+		}
+		if json.Unmarshal([]byte(r.FormValue("json")), &data) != nil || data.IPs == nil {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		f.banned = strings.Fields(*data.IPs)
+	case "/api/v2/torrents/info":
+		if f.peer.IP == "" {
+			w.Write([]byte("[]"))
+			return
+		}
+		enc.Encode([]qbittorrent.TorrentsInfo{{Hash: "0123456789abcdef0123456789abcdef01234567", UpSpeed: 100, TotalSize: 100000000, IsPrivate: f.private}})
+	case "/api/v2/sync/torrentPeers":
+		enc.Encode(map[string]any{"peers": map[string]any{"peer": f.peer}})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (f *fakeQB) connect(t *testing.T) *qbittorrent.Qbit {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	q, err := qbittorrent.Login(t.Context(), srv.URL, *srv.Client(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+func (f *fakeQB) check(t *testing.T, writes int, ips ...string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if writes != f.writes || !slices.Equal(ips, f.banned) {
+		t.Fatalf("全量写入 %d 次，封禁 %v；预期 %d 次，封禁 %v", f.writes, f.banned, writes, ips)
+	}
+}
+
+func testStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func TestFullSyncExpiryRetryAndReconnect(t *testing.T) {
+	ctx := t.Context()
+	st := testStore(t)
+	const a, b, c, d, manual = "192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "203.0.113.1"
+	now := time.Now()
+	for _, ip := range []string{a, b, c} {
+		until := now.Add(time.Hour)
+		if ip == a {
+			until = now.Add(-time.Minute)
+		}
+		if _, err := st.InsertBan(ctx, store.BanRecord{PeerIP: ip, ExpireAt: until.UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fakeQB{banned: []string{a, b, c, manual}}
+	q := f.connect(t)
+	opts := Options{BanClientReg: "^Bad$"}
+	e, err := New(ctx, st, nil, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := func() {
+		t.Helper()
+		if err := e.Scan(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan()
+	scan()
+	f.check(t, 1, b, c, manual)
+	f.mu.Lock()
+	f.peer = qbittorrent.Peer{IP: d, Port: 6881, Client: "Bad"}
+	f.failWrite = true
+	f.mu.Unlock()
+	if err := e.Scan(ctx, q); err == nil {
+		t.Fatal("写入失败未返回错误")
+	}
+	f.mu.Lock()
+	f.peer = qbittorrent.Peer{}
+	f.failWrite = false
+	f.mu.Unlock()
+	scan()
+	f.check(t, 3, b, c, d, manual)
+	if err := e.UnbanIP(ctx, q, b); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 4, c, d, manual)
+	q = f.connect(t)
+	scan()
+	f.check(t, 5, c, d, manual)
+	f.mu.Lock()
+	f.failWrite = true
+	f.mu.Unlock()
+	if err := e.UnbanIP(ctx, q, c); err == nil {
+		t.Fatal("解封失败未返回错误")
+	}
+	f.mu.Lock()
+	f.failWrite = false
+	f.mu.Unlock()
+	e, err = New(ctx, st, nil, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan()
+	f.check(t, 7, d, manual)
+	if err := e.UnbanIP(ctx, q, d); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 8, manual)
+}
+
+func TestRangeDoesNotRenew(t *testing.T) {
+	ctx := t.Context()
+	st := testStore(t)
+	expiry := time.Now().Add(time.Hour).UnixMilli()
+	if _, err := st.InsertBan(ctx, store.BanRecord{PeerIP: "192.0.2.1", ExpireAt: expiry}); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeQB{peer: qbittorrent.Peer{IP: "192.0.2.2"}}
+	q := f.connect(t)
+	e, err := New(ctx, st, nil, Options{AutoRangeBan: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Scan(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	bans, err := st.ActiveBans(ctx, time.Now().UnixMilli())
+	if err != nil || len(bans) != 2 || bans[1].Expires != expiry || bans[1].DirectUntil != 0 {
+		t.Fatalf("派生封禁不应延长网段时间: %+v %v", bans, err)
+	}
+	if err = e.UnbanIP(ctx, q, "192.0.2.1"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.peer.IP = "192.0.2.3"
+	f.mu.Unlock()
+	if err = e.Scan(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 3, "192.0.2.2")
+}
+
+func TestReportingConsentAtObservation(t *testing.T) {
+	ctx := t.Context()
+	pub, priv := false, true
+	for _, tc := range []struct {
+		name        string
+		opts        btn.Options
+		private     *bool
+		bans, swarm int
+	}{
+		{"禁用", btn.Options{}, &pub, 0, 0},
+		{"只读", btn.Options{Enabled: true}, &pub, 0, 0},
+		{"只上报封禁", btn.Options{Enabled: true, Submit: true}, &pub, 1, 0},
+		{"公有种子", btn.Options{Enabled: true, Submit: true, SubmitSwarm: true}, &pub, 1, 1},
+		{"私有种子", btn.Options{Enabled: true, Submit: true, SubmitSwarm: true}, &priv, 0, 0},
+		{"未知类型", btn.Options{Enabled: true, Submit: true, SubmitSwarm: true, SubmitPrivate: true}, nil, 0, 0},
+		{"允许私有种子", btn.Options{Enabled: true, Submit: true, SubmitSwarm: true, SubmitPrivate: true}, &priv, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testStore(t)
+			client, err := btn.NewClient(ctx, tc.opts, st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e, err := New(ctx, st, client, Options{BanClientReg: "Bad", PCB: rules.DefaultPCBConfig()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &fakeQB{peer: qbittorrent.Peer{IP: "192.0.2.5", Client: "Bad"}, private: tc.private}
+			if err = e.Scan(ctx, f.connect(t)); err != nil {
+				t.Fatal(err)
+			}
+			bans, err := st.ReportableBans(ctx, 0, 10, true)
+			if err != nil || len(bans) != tc.bans {
+				t.Fatalf("可上报封禁: %d, %v", len(bans), err)
+			}
+			swarm, err := st.PendingSwarms(ctx, 10, true)
+			if err != nil || len(swarm) != tc.swarm {
+				t.Fatalf("可上报 Swarm: %d, %v", len(swarm), err)
+			}
+		})
+	}
+}

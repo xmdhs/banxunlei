@@ -3,6 +3,7 @@ package qbittorrent
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -34,7 +35,11 @@ func Login(ctx context.Context, root string, c http.Client, username, password s
 	v.Set("username", username)
 	v.Set("password", password)
 
-	reqs, err := http.NewRequestWithContext(ctx, "POST", lo.Must(url.JoinPath(q.root, "/api/v2/auth/login")), strings.NewReader(v.Encode()))
+	endpoint, err := url.JoinPath(q.root, "/api/v2/auth/login")
+	if err != nil {
+		return nil, fmt.Errorf("Login: %w", err)
+	}
+	reqs, err := http.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(v.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("Login: %w", err)
 	}
@@ -47,6 +52,13 @@ func Login(ctx context.Context, root string, c http.Client, username, password s
 
 	if rep.StatusCode != 200 {
 		return nil, fmt.Errorf("Login: %w", ErrStatusNotOk(rep.StatusCode))
+	}
+	body, err := io.ReadAll(io.LimitReader(rep.Body, 64))
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(string(body)) != "Ok." {
+		return nil, fmt.Errorf("qBittorrent 登录失败，请检查凭据和地址")
 	}
 	return &q, nil
 }

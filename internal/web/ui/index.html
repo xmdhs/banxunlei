@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>banxunlei - BTN &amp; 反吸血控制台</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="qb-dot"></span>
+      <h1>banxunlei</h1>
+      <span class="badge">BTN + Java 规则对齐</span>
+    </div>
+    <nav class="tabs">
+      <button class="tab active" data-tab="overview">总览 &amp; BTN</button>
+      <button class="tab" data-tab="bans">封禁记录</button>
+      <button class="tab" data-tab="config">配置管理</button>
+    </nav>
+    <div class="actions">
+      <button id="btn-refresh" class="btn secondary">刷新</button>
+      <button id="btn-token" class="btn secondary">Token</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Overview -->
+    <section id="tab-overview" class="panel active">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">当前封禁 IP</div>
+          <div class="kpi-value" id="stat-active">-</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">今日新增封禁</div>
+          <div class="kpi-value" id="stat-today">-</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">累计封禁记录</div>
+          <div class="kpi-value" id="stat-total">-</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">外部 IP 规则数</div>
+          <div class="kpi-value" id="stat-ext">-</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>下载器与扫描状态</h2>
+          <span id="last-scan" class="muted">-</span>
+        </div>
+        <div class="kv-list">
+          <div><span class="k">qBittorrent 地址</span><span id="qb-root">-</span></div>
+          <div><span class="k">连接状态</span><span id="qb-status">-</span></div>
+          <div><span class="k">最近扫描错误</span><span id="scan-err" class="muted">无</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>BTN 协同网络状态</h2>
+          <span id="btn-summary" class="pill">未启用</span>
+        </div>
+        <div class="kv-list">
+          <div><span class="k">配置地址</span><span id="btn-url">-</span></div>
+          <div><span class="k">安装 ID</span><code id="btn-install-id">-</code></div>
+          <div><span class="k">上报开关 (submit_bans)</span><span id="btn-submit">-</span></div>
+          <div><span class="k">协商结果</span><span id="btn-result">-</span></div>
+        </div>
+        <div id="ability-grid" class="ability-grid"></div>
+      </div>
+    </section>
+
+    <!-- Bans -->
+    <section id="tab-bans" class="panel">
+      <div class="toolbar">
+        <input id="ban-search" type="search" placeholder="搜索 IP / Client / PeerID / 规则 / 种子名..." />
+        <label class="checkbox">
+          <input id="ban-active-only" type="checkbox" checked />
+          仅看生效中
+        </label>
+        <button id="ban-search-btn" class="btn">查询</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>IP:端口</th>
+              <th>客户端 / PeerID</th>
+              <th>命中规则</th>
+              <th>种子 / 流量</th>
+              <th>状态 / 过期时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="bans-tbody"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <button id="page-prev" class="btn secondary">上一页</button>
+        <span id="page-info" class="muted">第 1 页</span>
+        <button id="page-next" class="btn secondary">下一页</button>
+      </div>
+    </section>
+
+    <!-- Config -->
+    <section id="tab-config" class="panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>JSON 配置编辑（保存后自动热重载规则与 BTN 客户端）</h2>
+          <div class="btn-group">
+            <button id="cfg-reload" class="btn secondary">重新加载</button>
+            <button id="cfg-save" class="btn">保存并应用</button>
+          </div>
+        </div>
+        <p class="muted">DataDir、WebUI.Enabled 和 WebUI.Listen 需直接修改配置文件并重启。WebUI.Token 不能为空。</p>
+        <textarea id="cfg-editor" spellcheck="false"></textarea>
+        <div id="cfg-msg" class="muted"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- IP Query & BTN Comments Drawer -->
+  <div id="drawer" class="drawer hidden">
+    <div class="drawer-backdrop" id="drawer-close-bg"></div>
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <h3>IP 档案 &amp; BTN 社区评论: <code id="drawer-ip"></code></h3>
+        <button id="drawer-close" class="btn secondary">关闭</button>
+      </div>
+      <div class="drawer-body">
+        <div id="drawer-ip-info" class="card">加载中...</div>
+        <div class="card">
+          <h4>社区评论</h4>
+          <div id="drawer-comments">加载中...</div>
+          <form id="comment-form" class="comment-form">
+            <select id="comment-tag">
+              <option value="">标签（可选）</option>
+              <option value="vampire">吸血 (vampire)</option>
+              <option value="proxy">代理 (proxy)</option>
+              <option value="normal">正常 (normal)</option>
+            </select>
+            <textarea id="comment-text" rows="3" placeholder="输入对该 IP 的社区评论..."></textarea>
+            <button type="submit" class="btn">发表评论</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Token Modal -->
+  <div id="token-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>输入 WebUI 访问 Token</h3>
+      <p class="muted">Token 保存在 <code>config.json</code> 的 <code>WebUI.Token</code> 字段中，不会写入日志。</p>
+      <input id="token-input" type="password" placeholder="粘贴 WebUI Token" />
+      <div class="modal-actions">
+        <button id="token-save" class="btn">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

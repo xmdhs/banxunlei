@@ -1,0 +1,162 @@
+package rules
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+type MatchAction int
+
+const (
+	ActionNoAction MatchAction = iota
+	ActionBan
+	ActionSkip
+)
+
+type rawRule struct {
+	Method  string          `json:"method"`
+	Content string          `json:"content"`
+	Min     *int            `json:"min"`
+	Max     *int            `json:"max"`
+	Hit     string          `json:"hit"`
+	Miss    string          `json:"miss"`
+	If      json.RawMessage `json:"if"`
+}
+
+// StringRule implements PeerBanHelper's JSON rule format
+// (STARTS_WITH, ENDS_WITH, CONTAINS, EQUALS, LENGTH, REGEX + if/hit/miss).
+type StringRule struct {
+	Raw     string
+	Method  string
+	Content string
+	Min     *int
+	Max     *int
+	Regex   *regexp.Regexp
+	Hit     MatchAction
+	Miss    MatchAction
+	IfBool  *bool
+	IfRule  *StringRule
+}
+
+func ParseStringRule(raw string) (*StringRule, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("empty rule")
+	}
+	var rr rawRule
+	if err := json.Unmarshal([]byte(raw), &rr); err != nil {
+		return nil, fmt.Errorf("parse rule json %q: %w", raw, err)
+	}
+	method := strings.ToUpper(strings.TrimSpace(rr.Method))
+	r := &StringRule{
+		Raw:     raw,
+		Method:  method,
+		Content: rr.Content,
+		Min:     rr.Min,
+		Max:     rr.Max,
+		Hit:     parseAction(rr.Hit, ActionBan),
+		Miss:    parseAction(rr.Miss, ActionNoAction),
+	}
+	if method == "REGEX" {
+		re, err := regexp.Compile(rr.Content)
+		if err != nil {
+			return nil, fmt.Errorf("compile regex %q: %w", rr.Content, err)
+		}
+		r.Regex = re
+	}
+	if len(rr.If) > 0 && string(rr.If) != "null" {
+		var b bool
+		if err := json.Unmarshal(rr.If, &b); err == nil {
+			r.IfBool = &b
+		} else {
+			var num int
+			if err := json.Unmarshal(rr.If, &num); err == nil {
+				v := num != 0
+				r.IfBool = &v
+			} else {
+				sub, err := ParseStringRule(string(rr.If))
+				if err != nil {
+					return nil, fmt.Errorf("parse nested if rule: %w", err)
+				}
+				r.IfRule = sub
+			}
+		}
+	}
+	return r, nil
+}
+
+func ParseStringRules(raws []string) []*StringRule {
+	out := make([]*StringRule, 0, len(raws))
+	for _, s := range raws {
+		if r, err := ParseStringRule(s); err == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (r *StringRule) Match(input string) MatchAction {
+	if r.IfBool != nil && !*r.IfBool {
+		return ActionNoAction
+	}
+	if r.IfRule != nil {
+		act := r.IfRule.Match(input)
+		if act != ActionBan {
+			return ActionNoAction
+		}
+	}
+	matched := false
+	switch r.Method {
+	case "STARTS_WITH":
+		matched = strings.HasPrefix(strings.ToLower(input), strings.ToLower(r.Content))
+	case "ENDS_WITH":
+		matched = strings.HasSuffix(strings.ToLower(input), strings.ToLower(r.Content))
+	case "CONTAINS":
+		matched = strings.Contains(strings.ToLower(input), strings.ToLower(r.Content))
+	case "EQUALS":
+		matched = strings.EqualFold(input, r.Content)
+	case "LENGTH":
+		l := len([]rune(input))
+		ok := true
+		if r.Min != nil && l < *r.Min {
+			ok = false
+		}
+		if r.Max != nil && l > *r.Max {
+			ok = false
+		}
+		matched = ok
+	case "REGEX":
+		if r.Regex != nil {
+			matched = r.Regex.MatchString(input)
+		}
+	}
+	if matched {
+		return r.Hit
+	}
+	return r.Miss
+}
+
+func MatchRuleList(list []*StringRule, input string) (MatchAction, *StringRule) {
+	for _, r := range list {
+		act := r.Match(input)
+		if act != ActionNoAction {
+			return act, r
+		}
+	}
+	return ActionNoAction, nil
+}
+
+func parseAction(s string, def MatchAction) MatchAction {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "TRUE":
+		return ActionBan
+	case "FALSE":
+		return ActionSkip
+	case "DEFAULT":
+		return ActionNoAction
+	default:
+		return def
+	}
+}
