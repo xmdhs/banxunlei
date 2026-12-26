@@ -224,6 +224,7 @@ func (e *Engine) syncBans(ctx context.Context, q *qbittorrent.Qbit, allowList *r
 	e.mu.RUnlock()
 	active := bans[:0]
 	ips := make([]string, 0, len(bans))
+	portByIP := make(map[string]int, len(bans))
 	for _, ban := range bans {
 		_, allowed := allowList.Match(ban.IP)
 		if allowList == nil && b != nil {
@@ -237,6 +238,7 @@ func (e *Engine) syncBans(ctx context.Context, q *qbittorrent.Qbit, allowList *r
 		}
 		active = append(active, ban)
 		ips = append(ips, ban.IP)
+		portByIP[ban.IP] = ban.Port
 	}
 	slices.Sort(ips)
 	if q == nil || (q == e.syncedQbit && slices.Equal(ips, e.syncedIPs)) {
@@ -245,7 +247,14 @@ func (e *Engine) syncBans(ctx context.Context, q *qbittorrent.Qbit, allowList *r
 	// 已与当前 qBittorrent 对齐且仅有新增 IP 时，优先使用 /api/v2/transfer/banPeers 增量追加。
 	if q == e.syncedQbit {
 		if added, ok := addedOnlyDiff(e.syncedIPs, ips); ok && len(added) > 0 {
-			if err = q.BanPeers(ctx, added); err != nil {
+			targets := make([]qbittorrent.BanPeerTarget, 0, len(added))
+			for _, ip := range added {
+				targets = append(targets, qbittorrent.BanPeerTarget{
+					IP:   ip,
+					Port: portByIP[ip],
+				})
+			}
+			if err = q.BanPeers(ctx, targets); err != nil {
 				e.syncedQbit = nil
 				return nil, err
 			}
@@ -349,12 +358,13 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 		activeIPSet[b.IP] = struct{}{}
 	}
 	var (
-		addedMu         sync.Mutex
-		newBans         []store.BanRecord
-		pcbBatch        []store.PCBState
-		swarmBatch      []store.SwarmObservation
-		torrentSnaps    = make([]ActiveTorrentSnapshot, 0, len(torrents))
-		totalActivePeer int
+		addedMu              sync.Mutex
+		newBans              []store.BanRecord
+		stillConnectedBanned = make(map[string]struct{})
+		pcbBatch             []store.PCBState
+		swarmBatch           []store.SwarmObservation
+		torrentSnaps         = make([]ActiveTorrentSnapshot, 0, len(torrents))
+		totalActivePeer      int
 	)
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -426,6 +436,23 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 						ObservedAt:         nowMs,
 					})
 				}
+				if alreadyBanned {
+					peerSnaps = append(peerSnaps, ActivePeerSnapshot{
+						IP:         p.IP,
+						Port:       p.Port,
+						Client:     p.Client,
+						PeerID:     p.PeerIdClient,
+						Progress:   p.Progress,
+						Flags:      p.Flags,
+						Uploaded:   p.Uploaded,
+						Downloaded: p.Downloaded,
+						Banned:     true,
+					})
+					addedMu.Lock()
+					stillConnectedBanned[p.IP] = struct{}{}
+					addedMu.Unlock()
+					continue
+				}
 				dec, shouldBan := e.evaluatePeer(gctx, pcb, t, p, now, opts, btnClient, peerIDRules, clientNameRules, extIPList, rangeSnapshot)
 				peerSnaps = append(peerSnaps, ActivePeerSnapshot{
 					IP:         p.IP,
@@ -436,7 +463,7 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 					Flags:      p.Flags,
 					Uploaded:   p.Uploaded,
 					Downloaded: p.Downloaded,
-					Banned:     alreadyBanned || shouldBan,
+					Banned:     shouldBan,
 				})
 				if !shouldBan {
 					continue
@@ -502,14 +529,25 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 	if err := e.store.UpsertPCBStates(ctx, pcbBatch); err != nil {
 		return fmt.Errorf("写入 PCB 状态: %w", err)
 	}
+	seenNewIP := make(map[string]struct{}, len(newBans))
+	insertedBans := 0
 	for _, rec := range newBans {
+		if _, dup := seenNewIP[rec.PeerIP]; dup {
+			continue
+		}
+		seenNewIP[rec.PeerIP] = struct{}{}
 		if _, err := e.store.InsertBan(ctx, rec); err != nil {
 			return fmt.Errorf("写入封禁记录: %w", err)
 		}
+		insertedBans++
 		log.Printf("BAN ip=%s port=%d peerID=%q client=%q torrent=%q module=%s rule=%s uploaded=%s progress=%.2f%%",
 			rec.PeerIP, rec.PeerPort, rec.PeerID, rec.PeerClientName, rec.TorrentName, rec.Module, rec.Rule, units.HumanSize(float64(rec.ToPeerTraffic)), rec.PeerProgress*100)
 	}
-	if len(newBans) > 0 {
+	if len(stillConnectedBanned) > 0 {
+		log.Printf("[qBittorrent] 检测到 %d 个已封禁 IP 仍处于连接状态，触发全量同步 banned_IPs", len(stillConnectedBanned))
+		e.syncedQbit = nil
+	}
+	if insertedBans > 0 || len(stillConnectedBanned) > 0 {
 		if _, err := e.syncBans(ctx, q, nil); err != nil {
 			return err
 		}

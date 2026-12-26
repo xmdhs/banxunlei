@@ -100,12 +100,15 @@ func TestExtendedWebUIEndpoints(t *testing.T) {
 		return rec
 	}
 
-	// 1. Active torrents & rules
+	// 1. Active torrents, rules & BTN cloud rules
 	if rec := doReq(http.MethodGet, "/api/torrents/active", nil); rec.Code != http.StatusOK {
 		t.Fatalf("active torrents status=%d", rec.Code)
 	}
 	if rec := doReq(http.MethodGet, "/api/rules", nil); rec.Code != http.StatusOK {
 		t.Fatalf("rules status=%d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/btn/rules?category=deny&page=1&pageSize=20", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"category":"deny"`) {
+		t.Fatalf("btn rules status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// 2. Filtered bans

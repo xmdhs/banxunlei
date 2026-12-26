@@ -268,12 +268,13 @@ INSERT INTO ban_history(
 
 type ActiveBan struct {
 	IP          string
+	Port        int
 	Expires     int64
 	DirectUntil int64
 }
 
 func (s *Store) ActiveBans(ctx context.Context, nowMs int64) ([]ActiveBan, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT peer_ip, MAX(expire_at),
+	rows, err := s.db.QueryContext(ctx, `SELECT peer_ip, MAX(peer_port), MAX(expire_at),
         MAX(CASE WHEN module != 'banxunlei.auto-range-ban' THEN expire_at ELSE 0 END)
         FROM ban_history WHERE unbanned=0 AND expire_at>? GROUP BY peer_ip ORDER BY peer_ip`, nowMs)
 	if err != nil {
@@ -283,7 +284,7 @@ func (s *Store) ActiveBans(ctx context.Context, nowMs int64) ([]ActiveBan, error
 	var bans []ActiveBan
 	for rows.Next() {
 		var b ActiveBan
-		if err := rows.Scan(&b.IP, &b.Expires, &b.DirectUntil); err != nil {
+		if err := rows.Scan(&b.IP, &b.Port, &b.Expires, &b.DirectUntil); err != nil {
 			return nil, err
 		}
 		bans = append(bans, b)

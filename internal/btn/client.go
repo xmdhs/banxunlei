@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1146,4 +1147,231 @@ func (c *Client) RuleCounts() (deny, allow, permissive, peerIdentity int) {
 		peerIdentity = pi.TotalCount
 	}
 	return deny, allow, permissive, peerIdentity
+}
+
+type PeerIdentityRuleItem struct {
+	Category string `json:"category"` // peer_id | client_name | ip | port
+	Name     string `json:"name"`
+	Method   string `json:"method,omitempty"`
+	Content  string `json:"content"`
+	Raw      string `json:"raw,omitempty"`
+	Comment  string `json:"comment,omitempty"`
+}
+
+type CloudRulesPage struct {
+	Enabled      bool                   `json:"enabled"`
+	Category     string                 `json:"category"`
+	Version      string                 `json:"version,omitempty"`
+	LastUpdateAt int64                  `json:"last_update_at,omitempty"`
+	Counts       map[string]int         `json:"counts"`
+	Total        int                    `json:"total"`
+	Page         int                    `json:"page"`
+	PageSize     int                    `json:"pageSize"`
+	IPItems      []rules.IPRuleEntry    `json:"ip_items,omitempty"`
+	RuleItems    []PeerIdentityRuleItem `json:"rule_items,omitempty"`
+}
+
+func (c *Client) QueryCloudRules(category, query string, page, pageSize int) CloudRulesPage {
+	cat := strings.ToLower(strings.TrimSpace(category))
+	switch cat {
+	case "deny", "allow", "permissive", "peer_identity":
+	default:
+		cat = "deny"
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 200 {
+		pageSize = 50
+	}
+	res := CloudRulesPage{
+		Category: cat,
+		Counts: map[string]int{
+			"deny":          0,
+			"allow":         0,
+			"permissive":    0,
+			"peer_identity": 0,
+		},
+		Page:     page,
+		PageSize: pageSize,
+	}
+	if c == nil || !c.opts.Enabled {
+		if cat == "peer_identity" {
+			res.RuleItems = []PeerIdentityRuleItem{}
+		} else {
+			res.IPItems = []rules.IPRuleEntry{}
+		}
+		return res
+	}
+	res.Enabled = true
+
+	deny, allow, permissive, peerID := c.RuleCounts()
+	res.Counts["deny"] = deny
+	res.Counts["allow"] = allow
+	res.Counts["permissive"] = permissive
+	res.Counts["peer_identity"] = peerID
+
+	abilityKey := map[string]string{
+		"deny":          "ip_denylist",
+		"allow":         "ip_allowlist",
+		"permissive":    "ip_permissivelist",
+		"peer_identity": "rule_peer_identity",
+	}[cat]
+	c.mu.RLock()
+	if st, ok := c.abilityStatuses[abilityKey]; ok {
+		res.Version = st.RuleVersion
+		res.LastUpdateAt = st.LastUpdateAt
+	}
+	c.mu.RUnlock()
+
+	q := strings.ToLower(strings.TrimSpace(query))
+
+	if cat == "peer_identity" {
+		items := flattenPeerIdentity(c.peerIdentity.Load())
+		if pi := c.peerIdentity.Load(); pi != nil && res.Version == "" {
+			res.Version = pi.Version
+		}
+		if q != "" {
+			filtered := make([]PeerIdentityRuleItem, 0, len(items))
+			for _, it := range items {
+				if strings.Contains(strings.ToLower(it.Category), q) ||
+					strings.Contains(strings.ToLower(it.Name), q) ||
+					strings.Contains(strings.ToLower(it.Method), q) ||
+					strings.Contains(strings.ToLower(it.Content), q) ||
+					strings.Contains(strings.ToLower(it.Raw), q) ||
+					strings.Contains(strings.ToLower(it.Comment), q) {
+					filtered = append(filtered, it)
+				}
+			}
+			items = filtered
+		}
+		res.Total = len(items)
+		start := (page - 1) * pageSize
+		if start > len(items) {
+			start = len(items)
+		}
+		end := start + pageSize
+		if end > len(items) {
+			end = len(items)
+		}
+		res.RuleItems = append([]PeerIdentityRuleItem{}, items[start:end]...)
+		return res
+	}
+
+	var ipList *rules.IPList
+	switch cat {
+	case "deny":
+		ipList = c.denyList.Load()
+	case "allow":
+		ipList = c.allowList.Load()
+	case "permissive":
+		ipList = c.permissiveList.Load()
+	}
+	entries := ipList.Entries()
+	if q != "" && len(entries) > 0 {
+		filtered := make([]rules.IPRuleEntry, 0, len(entries))
+		for _, e := range entries {
+			if strings.Contains(strings.ToLower(e.CIDR), q) ||
+				strings.Contains(strings.ToLower(e.Comment), q) {
+				filtered = append(filtered, e)
+			}
+		}
+		entries = filtered
+	}
+	res.Total = len(entries)
+	start := (page - 1) * pageSize
+	if start > len(entries) {
+		start = len(entries)
+	}
+	end := start + pageSize
+	if end > len(entries) {
+		end = len(entries)
+	}
+	res.IPItems = append([]rules.IPRuleEntry{}, entries[start:end]...)
+	return res
+}
+
+func flattenPeerIdentity(pi *parsedPeerIdentity) []PeerIdentityRuleItem {
+	if pi == nil {
+		return nil
+	}
+	out := make([]PeerIdentityRuleItem, 0, pi.TotalCount)
+
+	appendStringRules := func(category string, m map[string][]*rules.StringRule) {
+		names := make([]string, 0, len(m))
+		for name := range m {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			for _, r := range m[name] {
+				content := r.Content
+				if r.Method == "LENGTH" {
+					var parts []string
+					if r.Min != nil {
+						parts = append(parts, fmt.Sprintf("min=%d", *r.Min))
+					}
+					if r.Max != nil {
+						parts = append(parts, fmt.Sprintf("max=%d", *r.Max))
+					}
+					if len(parts) > 0 {
+						content = strings.Join(parts, ", ")
+					}
+				}
+				if content == "" {
+					content = r.Raw
+				}
+				out = append(out, PeerIdentityRuleItem{
+					Category: category,
+					Name:     name,
+					Method:   r.Method,
+					Content:  content,
+					Raw:      r.Raw,
+				})
+			}
+		}
+	}
+
+	appendStringRules("peer_id", pi.PeerID)
+	appendStringRules("client_name", pi.ClientName)
+
+	ipNames := make([]string, 0, len(pi.IP))
+	for name := range pi.IP {
+		ipNames = append(ipNames, name)
+	}
+	sort.Strings(ipNames)
+	for _, name := range ipNames {
+		for _, e := range pi.IP[name].Entries() {
+			out = append(out, PeerIdentityRuleItem{
+				Category: "ip",
+				Name:     name,
+				Method:   "CIDR",
+				Content:  e.CIDR,
+				Comment:  e.Comment,
+			})
+		}
+	}
+
+	portNames := make([]string, 0, len(pi.Port))
+	for name := range pi.Port {
+		portNames = append(portNames, name)
+	}
+	sort.Strings(portNames)
+	for _, name := range portNames {
+		ports := make([]int, 0, len(pi.Port[name]))
+		for p := range pi.Port[name] {
+			ports = append(ports, p)
+		}
+		sort.Ints(ports)
+		for _, p := range ports {
+			out = append(out, PeerIdentityRuleItem{
+				Category: "port",
+				Name:     name,
+				Method:   "PORT",
+				Content:  strconv.Itoa(p),
+			})
+		}
+	}
+
+	return out
 }

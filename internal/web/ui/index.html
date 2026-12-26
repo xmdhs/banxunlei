@@ -22,6 +22,7 @@
         <button class="tab" data-tab="ip-lookup">IP 档案</button>
         <button class="tab" data-tab="metrics">统计与排行</button>
         <button class="tab" data-tab="rules">规则总览</button>
+        <button class="tab" data-tab="btn-rules">BTN 云端规则</button>
         <button class="tab" data-tab="config">设置</button>
       </nav>
       <div class="actions">
@@ -382,6 +383,7 @@
         <div class="card">
           <div class="card-head">
             <h3>内置脚本 &amp; 外部/BTN 规则统计</h3>
+            <button id="rules-goto-btn" class="btn secondary sm">查看 BTN 云端明细</button>
           </div>
           <div id="rules-builtin-list" class="rule-list" style="margin-bottom:12px;"></div>
           <div id="rules-ext-kv" class="kv-list"></div>
@@ -413,6 +415,42 @@
           <summary>展开查看内置默认 ClientName 规则（<span id="rules-def-client-count">0</span> 条）</summary>
           <div id="rules-def-client" class="rule-list"></div>
         </details>
+      </div>
+    </section>
+
+    <!-- 7.5 BTN Cloud Rules -->
+    <section id="tab-btn-rules" class="panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>BTN 云端规则明细</h2>
+          <span id="btn-rules-meta" class="muted">-</span>
+        </div>
+        <div class="btn-subtabs">
+          <div class="btn-subtab-group" id="btn-rules-cats">
+            <button class="btn-subtab active" data-btn-cat="deny">拒绝 IP (<span id="btn-cat-count-deny">0</span>)</button>
+            <button class="btn-subtab" data-btn-cat="allow">允许 IP (<span id="btn-cat-count-allow">0</span>)</button>
+            <button class="btn-subtab" data-btn-cat="permissive">宽容白名单 (<span id="btn-cat-count-permissive">0</span>)</button>
+            <button class="btn-subtab" data-btn-cat="peer_identity">云端身份规则 (<span id="btn-cat-count-peer_identity">0</span>)</button>
+          </div>
+          <div class="btn-group">
+            <input id="btn-rules-search" type="search" placeholder="筛选 IP / CIDR / 规则名 / 注释..." style="width:240px;" />
+            <button id="btn-rules-search-btn" class="btn sm">查询</button>
+            <button id="btn-rules-clear-btn" class="btn secondary sm">重置</button>
+          </div>
+        </div>
+        <div class="table-wrap" style="box-shadow:none; margin-top:12px;">
+          <table>
+            <thead id="btn-rules-thead"></thead>
+            <tbody id="btn-rules-tbody">
+              <tr><td colspan="4" class="empty-state">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <button id="btn-rules-page-prev" class="btn secondary sm">上一页</button>
+          <span id="btn-rules-page-info" class="muted">第 1 页</span>
+          <button id="btn-rules-page-next" class="btn secondary sm">下一页</button>
+        </div>
       </div>
     </section>
 

@@ -245,6 +245,18 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 	if ruleName, _, ok := c.MatchPeerIdentity("-BAD0123-", "Foo", "8.8.8.8", 6881); !ok || ruleName != "cloud-bad" {
 		t.Fatalf("expected peer identity match cloud-bad, got ok=%v rule=%q", ok, ruleName)
 	}
+	denyPage := c.QueryCloudRules("deny", "9.9.9", 1, 10)
+	if !denyPage.Enabled || denyPage.Total != 1 || len(denyPage.IPItems) != 1 || denyPage.IPItems[0].CIDR != "9.9.9.0/24" || denyPage.IPItems[0].Comment != "deny test" {
+		t.Fatalf("unexpected deny cloud rules page: %+v", denyPage)
+	}
+	allowPage := c.QueryCloudRules("allow", "", 1, 10)
+	if allowPage.Total != 1 || len(allowPage.IPItems) != 1 || allowPage.IPItems[0].CIDR != "1.2.3.4/32" {
+		t.Fatalf("unexpected allow cloud rules page: %+v", allowPage)
+	}
+	pidPage := c.QueryCloudRules("peer_identity", "cloud-bad", 1, 10)
+	if pidPage.Total != 1 || len(pidPage.RuleItems) != 1 || pidPage.RuleItems[0].Name != "cloud-bad" || pidPage.RuleItems[0].Method != "STARTS_WITH" {
+		t.Fatalf("unexpected peer_identity cloud rules page: %+v", pidPage)
+	}
 	if !gotGzip.Load() {
 		t.Fatalf("expected submit_bans to send gzip Content-Encoding")
 	}

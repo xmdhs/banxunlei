@@ -211,22 +211,33 @@ func (q *Qbit) BanIps(ctx context.Context, ip []string) error {
 	return nil
 }
 
-// BanPeers appends IPs to qBittorrent's ban list via /api/v2/transfer/banPeers without rebuilding the entire list.
-func (q *Qbit) BanPeers(ctx context.Context, ips []string) error {
-	if len(ips) == 0 {
+type BanPeerTarget struct {
+	IP   string
+	Port int
+}
+
+// BanPeers appends peers to qBittorrent's ban list via /api/v2/transfer/banPeers without rebuilding the entire list.
+// It prefers each peer's actual port (1..65535) and falls back to port 1 when unavailable (e.g. manual bans),
+// because qBittorrent's PeerAddress::parse silently ignores port 0 while returning HTTP 200.
+func (q *Qbit) BanPeers(ctx context.Context, targets []BanPeerTarget) error {
+	if len(targets) == 0 {
 		return nil
 	}
 	const batchSize = 200
 	endpoint := lo.Must(url.JoinPath(q.root, "/api/v2/transfer/banPeers"))
-	for i := 0; i < len(ips); i += batchSize {
-		end := min(i+batchSize, len(ips))
+	for i := 0; i < len(targets); i += batchSize {
+		end := min(i+batchSize, len(targets))
 		peers := make([]string, 0, end-i)
-		for _, ip := range ips[i:end] {
-			ip = strings.TrimSpace(ip)
+		for _, t := range targets[i:end] {
+			ip := strings.TrimSpace(t.IP)
 			if ip == "" {
 				continue
 			}
-			peers = append(peers, net.JoinHostPort(ip, "0"))
+			port := t.Port
+			if port < 1 || port > 65535 {
+				port = 1
+			}
+			peers = append(peers, net.JoinHostPort(ip, strconv.Itoa(port)))
 		}
 		if len(peers) == 0 {
 			continue

@@ -24,6 +24,9 @@
     rankTotal: 0,
     chartDays: 7,
     lookupIP: "",
+    btnRulesCategory: "deny",
+    btnRulesPage: 1,
+    btnRulesTotal: 0,
 
     cfgMode: "form",
     cfgObject: null,
@@ -271,15 +274,31 @@
 
     const grid = $("ability-grid");
     grid.textContent = "";
-    (b.abilities || []).forEach((ab) => {
+    const abilities = [...(b.abilities || [])].sort((a, c) =>
+      String(a.name || "").localeCompare(String(c.name || ""))
+    );
+    abilities.forEach((ab) => {
       const div = document.createElement("div");
       div.className = "ability";
+      const ok = !!ab.last_success;
+      const msg = ab.last_message || "";
+      const updatedAt = ab.last_update_at || 0;
+      const isStandby = ok && !updatedAt && msg === "Standby";
+      let pillClass = "ok";
+      let pillText = "正常";
+      if (!ok) {
+        pillClass = "err";
+        pillText = "异常";
+      } else if (isStandby) {
+        pillClass = "warn";
+        pillText = "待同步";
+      }
       setSafeHTML(div, `        <div class="ability-head">
           <span class="name">${esc(ab.name)}</span>
-          <span class="pill ${ab.success ? "ok" : "warn"}">${ab.success ? "正常" : "待同步"}</span>
+          <span class="pill ${pillClass}">${pillText}</span>
         </div>
-        <div class="meta">${esc(ab.status || "-")}</div>
-        <div class="meta">更新: ${fmtTime(ab.last_update_ms)}</div>
+        <div class="meta">${esc(msg || "-")}</div>
+        <div class="meta">更新: ${fmtTime(updatedAt)}</div>
       `);
       grid.appendChild(div);
     });
@@ -1148,9 +1167,14 @@
       <div class="kpi-card"><div class="kpi-label">自定义黑名单</div><div class="kpi-value">${customPeer.length + customClient.length}</div></div>
       <div class="kpi-card"><div class="kpi-label">内置脚本规则</div><div class="kpi-value ok">${scripts.length}</div></div>
       <div class="kpi-card"><div class="kpi-label">连坐封禁 (AutoRange)</div><div class="kpi-value">${r.auto_range_ban ? "已开启" : "已关闭"}</div></div>
-      <div class="kpi-card"><div class="kpi-label">BTN 拒绝 / 允许 IP</div><div class="kpi-value">${r.btn_deny_count || 0} / ${r.btn_allow_count || 0}</div></div>
-      <div class="kpi-card"><div class="kpi-label">BTN 云端身份规则</div><div class="kpi-value">${r.btn_peer_identity_count || 0}</div></div>
+      <div class="kpi-card clickable" data-goto-btn-cat="deny"><div class="kpi-label">BTN 拒绝 / 允许 IP</div><div class="kpi-value">${r.btn_deny_count || 0} / ${r.btn_allow_count || 0}</div><div class="kpi-sub">查看明细 →</div></div>
+      <div class="kpi-card clickable" data-goto-btn-cat="peer_identity"><div class="kpi-label">BTN 云端身份规则</div><div class="kpi-value">${r.btn_peer_identity_count || 0}</div><div class="kpi-sub">查看明细 →</div></div>
     `);
+    $("rules-kpi-grid").querySelectorAll("[data-goto-btn-cat]").forEach((el) => {
+      el.addEventListener("click", () => {
+        switchTab("btn-rules", { cat: el.dataset.gotoBtnCat });
+      });
+    });
 
     const pcb = r.pcb || {};
     $("rules-pcb-badge").textContent = pcb.Enabled ? "已启用" : "已关闭";
@@ -1181,6 +1205,135 @@
     $("rules-def-client-count").textContent = defClient.length;
     setSafeHTML($("rules-def-peerid"), defPeer.map((x) => `<span class="rule-chip">${esc(x)}</span>`).join(""));
     setSafeHTML($("rules-def-client"), defClient.map((x) => `<span class="rule-chip">${esc(x)}</span>`).join(""));
+  }
+
+  // ==================== 7.5 BTN Cloud Rules ====================
+  const BTN_RULE_CATEGORIES = new Set(["deny", "allow", "permissive", "peer_identity"]);
+
+  function singleHostIPFromCIDR(cidr) {
+    const s = String(cidr || "").trim();
+    if (s.endsWith("/32")) return s.slice(0, -3);
+    if (s.endsWith("/128")) return s.slice(0, -4);
+    if (s && !s.includes("/")) return s;
+    return "";
+  }
+
+  function peerIdentityCategoryBadge(cat) {
+    const map = {
+      peer_id: { label: "PeerID", cls: "accent" },
+      client_name: { label: "ClientName", cls: "warn" },
+      ip: { label: "IP / CIDR", cls: "err" },
+      port: { label: "Port", cls: "ok" },
+    };
+    const info = map[cat] || { label: cat || "-", cls: "" };
+    return `<span class="pill ${info.cls}">${esc(info.label)}</span>`;
+  }
+
+  function updateBTNRulesSubtabs() {
+    $("btn-rules-cats").querySelectorAll("[data-btn-cat]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.btnCat === state.btnRulesCategory);
+    });
+  }
+
+  async function loadBTNRules() {
+    updateBTNRulesSubtabs();
+    const pageSize = 50;
+    const q = $("btn-rules-search").value.trim();
+    const params = new URLSearchParams({
+      category: state.btnRulesCategory,
+      page: String(state.btnRulesPage),
+      pageSize: String(pageSize),
+    });
+    if (q) params.set("q", q);
+
+    const data = await api(`/api/btn/rules?${params.toString()}`);
+    const counts = data.counts || {};
+    ["deny", "allow", "permissive", "peer_identity"].forEach((k) => {
+      const el = $(`btn-cat-count-${k}`);
+      if (el) el.textContent = counts[k] ?? 0;
+    });
+
+    const metaParts = [];
+    if (!data.enabled) {
+      metaParts.push("BTN 未启用");
+    } else {
+      if (data.version) metaParts.push(`版本: ${data.version}`);
+      if (data.last_update_at) metaParts.push(`更新: ${fmtTime(data.last_update_at)}`);
+      metaParts.push(`当前匹配 ${data.total || 0} 条`);
+    }
+    $("btn-rules-meta").textContent = metaParts.join(" · ") || "-";
+
+    const thead = $("btn-rules-thead");
+    const tbody = $("btn-rules-tbody");
+    const total = data.total || 0;
+    state.btnRulesTotal = total;
+    const startIdx = (state.btnRulesPage - 1) * pageSize;
+
+    if (data.category === "peer_identity") {
+      setSafeHTML(thead, `<tr>
+        <th style="width:64px;">#</th>
+        <th style="width:120px;">类型</th>
+        <th style="width:180px;">规则名称</th>
+        <th style="width:130px;">匹配方式</th>
+        <th>规则内容</th>
+        <th>原始定义 / 说明</th>
+      </tr>`);
+      const items = data.rule_items || [];
+      if (!data.enabled) {
+        setSafeHTML(tbody, `<tr><td colspan="6" class="empty-state">BTN 协同网络未启用，请先在设置中启用 BTN</td></tr>`);
+      } else if (items.length === 0) {
+        setSafeHTML(tbody, `<tr><td colspan="6" class="empty-state">${q ? "未找到匹配的云端身份规则" : "当前暂无云端身份规则"}</td></tr>`);
+      } else {
+        setSafeHTML(tbody, items.map((it, i) => {
+          const hostIP = it.category === "ip" ? singleHostIPFromCIDR(it.content) : "";
+          const contentHTML = hostIP
+            ? `<button class="link-btn" data-goto-ip="${esc(hostIP)}"><code>${esc(it.content)}</code></button>`
+            : `<code>${esc(it.content || "-")}</code>`;
+          const extra = it.comment || (it.raw && it.raw !== it.content ? it.raw : "");
+          return `<tr>
+            <td class="muted">${startIdx + i + 1}</td>
+            <td>${peerIdentityCategoryBadge(it.category)}</td>
+            <td><strong>${esc(it.name || "-")}</strong></td>
+            <td><span class="pill">${esc(it.method || "-")}</span></td>
+            <td>${contentHTML}</td>
+            <td class="muted" style="word-break:break-all;">${extra ? `<code>${esc(extra)}</code>` : "-"}</td>
+          </tr>`;
+        }).join(""));
+      }
+    } else {
+      setSafeHTML(thead, `<tr>
+        <th style="width:64px;">#</th>
+        <th style="width:260px;">IP / CIDR</th>
+        <th>规则说明 / 注释</th>
+        <th style="width:100px;">操作</th>
+      </tr>`);
+      const items = data.ip_items || [];
+      if (!data.enabled) {
+        setSafeHTML(tbody, `<tr><td colspan="4" class="empty-state">BTN 协同网络未启用，请先在设置中启用 BTN</td></tr>`);
+      } else if (items.length === 0) {
+        setSafeHTML(tbody, `<tr><td colspan="4" class="empty-state">${q ? "未找到匹配的 IP / CIDR 规则" : "当前列表为空"}</td></tr>`);
+      } else {
+        setSafeHTML(tbody, items.map((it, i) => {
+          const hostIP = singleHostIPFromCIDR(it.cidr);
+          const comment = (it.comment || "").trim();
+          return `<tr>
+            <td class="muted">${startIdx + i + 1}</td>
+            <td><code>${esc(it.cidr)}</code></td>
+            <td style="white-space:pre-wrap; word-break:break-word;">${comment ? esc(comment) : `<span class="muted">-</span>`}</td>
+            <td>${hostIP ? `<button class="btn secondary sm" data-goto-ip="${esc(hostIP)}">IP 档案</button>` : `<span class="muted">-</span>`}</td>
+          </tr>`;
+        }).join(""));
+      }
+    }
+
+    tbody.querySelectorAll("[data-goto-ip]").forEach((el) => {
+      el.addEventListener("click", () => gotoIPLookup(el.dataset.gotoIp));
+    });
+
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    $("btn-rules-page-info").textContent = `第 ${state.btnRulesPage} / ${totalPages} 页 (共 ${total} 条)`;
+    $("btn-rules-page-prev").disabled = state.btnRulesPage <= 1;
+    $("btn-rules-page-next").disabled = state.btnRulesPage >= totalPages;
   }
 
   // ==================== 8. Settings (Form + JSON) ====================
@@ -1345,6 +1498,7 @@
     "ip-lookup",
     "metrics",
     "rules",
+    "btn-rules",
     "config",
   ]);
   let lastAppliedHash = "";
@@ -1362,6 +1516,11 @@
         qs.set("torrent", torrent);
         if (label) qs.set("label", label);
       }
+    } else if (safeTab === "btn-rules") {
+      const cat = (params.cat !== undefined ? params.cat : state.btnRulesCategory || "deny").trim();
+      if (BTN_RULE_CATEGORIES.has(cat) && cat !== "deny") {
+        qs.set("cat", cat);
+      }
     }
     const query = qs.toString();
     return `#/${safeTab}${query ? "?" + query : ""}`;
@@ -1378,6 +1537,7 @@
       ip: (qs.get("ip") || "").trim(),
       torrent: (qs.get("torrent") || "").trim(),
       label: (qs.get("label") || "").trim(),
+      cat: (qs.get("cat") || "").trim(),
     };
   }
 
@@ -1407,6 +1567,11 @@
       state.logTorrentFilter = String(opts.torrent || "").trim();
       state.logTorrentLabel = String(opts.label || state.logTorrentFilter || "").trim();
       state.logPage = 1;
+    }
+    if (opts.cat !== undefined) {
+      const cat = String(opts.cat || "").trim();
+      state.btnRulesCategory = BTN_RULE_CATEGORIES.has(cat) ? cat : "deny";
+      state.btnRulesPage = 1;
     }
 
     const targetHash = buildRouteHash(safeTab, opts);
@@ -1450,6 +1615,10 @@
       state.logTorrentLabel = route.label || route.torrent;
       state.logPage = 1;
     }
+    if (route.tab === "btn-rules") {
+      state.btnRulesCategory = BTN_RULE_CATEGORIES.has(route.cat) ? route.cat : "deny";
+      state.btnRulesPage = 1;
+    }
     closeAllModals();
     applyTabUI(route.tab);
     refreshCurrentTab();
@@ -1485,6 +1654,9 @@
           break;
         case "rules":
           await loadRules();
+          break;
+        case "btn-rules":
+          await loadBTNRules();
           break;
         case "config":
           await loadConfig();
@@ -1605,6 +1777,23 @@
   $("rank-search").addEventListener("keydown", (e) => { if (e.key === "Enter") { state.rankPage = 1; loadRanks(); } });
   $("rank-page-prev").addEventListener("click", () => { if (state.rankPage > 1) { state.rankPage--; loadRanks(); } });
   $("rank-page-next").addEventListener("click", () => { state.rankPage++; loadRanks(); });
+
+  // BTN Cloud Rules
+  $("rules-goto-btn").addEventListener("click", () => switchTab("btn-rules", { cat: "deny" }));
+  $("btn-rules-cats").querySelectorAll("[data-btn-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchTab("btn-rules", { cat: btn.dataset.btnCat });
+    });
+  });
+  $("btn-rules-search-btn").addEventListener("click", () => { state.btnRulesPage = 1; loadBTNRules(); });
+  $("btn-rules-search").addEventListener("keydown", (e) => { if (e.key === "Enter") { state.btnRulesPage = 1; loadBTNRules(); } });
+  $("btn-rules-clear-btn").addEventListener("click", () => {
+    $("btn-rules-search").value = "";
+    state.btnRulesPage = 1;
+    loadBTNRules();
+  });
+  $("btn-rules-page-prev").addEventListener("click", () => { if (state.btnRulesPage > 1) { state.btnRulesPage--; loadBTNRules(); } });
+  $("btn-rules-page-next").addEventListener("click", () => { state.btnRulesPage++; loadBTNRules(); });
 
   // Config
   $("cfg-mode-form").addEventListener("click", () => setConfigMode("form"));

@@ -8,10 +8,17 @@ import (
 	"github.com/gaissmai/bart"
 )
 
+// IPRuleEntry represents a single parsed CIDR/IP rule and its optional comment.
+type IPRuleEntry struct {
+	CIDR    string `json:"cidr"`
+	Comment string `json:"comment,omitempty"`
+}
+
 // IPList is an immutable IPv4/IPv6 CIDR lookup table backed by bart.
 type IPList struct {
-	table *bart.Table[string]
-	count int
+	table   *bart.Table[string]
+	entries []IPRuleEntry
+	count   int
 }
 
 func NewEmptyIPList() *IPList {
@@ -21,6 +28,7 @@ func NewEmptyIPList() *IPList {
 // ParseIPList parses BTN IP rule text (IPv4/IPv6 single IP, CIDR, # or // comments, inline # comments, and eMule DAT ranges).
 func ParseIPList(data string) *IPList {
 	tbl := new(bart.Table[string])
+	var entries []IPRuleEntry
 	count := 0
 	var commentLines []string
 
@@ -73,6 +81,7 @@ func ParseIPList(data string) *IPList {
 			}
 			for _, pfx := range rangeToPrefixes(start, end) {
 				tbl.Insert(pfx, comment)
+				entries = append(entries, IPRuleEntry{CIDR: pfx.String(), Comment: comment})
 				count++
 			}
 			continue
@@ -94,11 +103,19 @@ func ParseIPList(data string) *IPList {
 
 		if pfx, err := parseIPOrPrefix(ipPart); err == nil {
 			tbl.Insert(pfx, comment)
+			entries = append(entries, IPRuleEntry{CIDR: pfx.String(), Comment: comment})
 			count++
 		}
 	}
 
-	return &IPList{table: tbl, count: count}
+	return &IPList{table: tbl, entries: entries, count: count}
+}
+
+func (l *IPList) Entries() []IPRuleEntry {
+	if l == nil || len(l.entries) == 0 {
+		return nil
+	}
+	return l.entries
 }
 
 func (l *IPList) Size() int {

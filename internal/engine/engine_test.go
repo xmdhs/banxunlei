@@ -19,13 +19,14 @@ import (
 )
 
 type fakeQB struct {
-	mu        sync.Mutex
-	banned    []string
-	peer      qbittorrent.Peer
-	private   *bool
-	failWrite bool
-	writes    int
-	incWrites int
+	mu          sync.Mutex
+	banned      []string
+	bannedPeers []string
+	peer        qbittorrent.Peer
+	private     *bool
+	failWrite   bool
+	writes      int
+	incWrites   int
 }
 
 func (f *fakeQB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,11 +48,16 @@ func (f *fakeQB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if entry == "" {
 				continue
 			}
-			host, _, err := net.SplitHostPort(entry)
+			host, port, err := net.SplitHostPort(entry)
 			if err != nil {
 				http.Error(w, "bad peer", 400)
 				return
 			}
+			// Mirror qBittorrent's PeerAddress::parse: silently ignore port 0 while returning HTTP 200.
+			if port == "" || port == "0" {
+				continue
+			}
+			f.bannedPeers = append(f.bannedPeers, entry)
 			if !slices.Contains(f.banned, host) {
 				f.banned = append(f.banned, host)
 			}
@@ -291,8 +297,11 @@ func TestIncrementalBanPeersUsedOnAddOnly(t *testing.T) {
 	if f.incWrites != 1 {
 		t.Fatalf("expected 1 incremental write, got %d", f.incWrites)
 	}
+	if !slices.Equal(f.bannedPeers, []string{"192.0.2.10:6881"}) {
+		t.Fatalf("expected actual peer port 6881, got %v", f.bannedPeers)
+	}
 
-	// Pure addition of IPv6 peer via ManualBanIP also uses incremental /transfer/banPeers.
+	// Pure addition of IPv6 peer via ManualBanIP (no port) falls back to port 1.
 	if err := e.ManualBanIP(ctx, q, "2001:db8::1", "manual", time.Hour); err != nil {
 		t.Fatal(err)
 	}
@@ -300,10 +309,50 @@ func TestIncrementalBanPeersUsedOnAddOnly(t *testing.T) {
 	if f.incWrites != 2 {
 		t.Fatalf("expected 2 incremental writes, got %d", f.incWrites)
 	}
+	if !slices.Equal(f.bannedPeers, []string{"192.0.2.10:6881", "[2001:db8::1]:1"}) {
+		t.Fatalf("expected fallback port 1 for manual ban, got %v", f.bannedPeers)
+	}
 
 	// Unban falls back to full write #2.
 	if err := e.UnbanIP(ctx, q, "192.0.2.10"); err != nil {
 		t.Fatal(err)
 	}
 	f.check(t, 2, "2001:db8::1")
+}
+
+func TestAlreadyBannedPeerNotDuplicatedAndTriggersResync(t *testing.T) {
+	ctx := t.Context()
+	st := testStore(t)
+	f := &fakeQB{peer: qbittorrent.Peer{IP: "192.0.2.20", Port: 51413, Client: "Bad"}}
+	q := f.connect(t)
+	e, err := New(ctx, st, nil, Options{
+		ClientNameBlacklist: []string{`{"method":"EQUALS","content":"Bad"}`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Scan #1 bans the peer once.
+	if err := e.Scan(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 1, "192.0.2.20")
+
+	// Simulate qBittorrent losing its banned_IPs while peer stays connected.
+	f.mu.Lock()
+	f.banned = nil
+	f.mu.Unlock()
+
+	// Scan #2 must NOT insert a duplicate ban record, and must self-heal via full resync.
+	if err := e.Scan(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 2, "192.0.2.20")
+	_, totalBans, _, err := st.CountStats(ctx, time.Now().UnixMilli(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if totalBans != 1 {
+		t.Fatalf("expected exactly 1 ban record without duplicates, got %d", totalBans)
+	}
 }

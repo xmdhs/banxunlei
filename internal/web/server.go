@@ -104,6 +104,7 @@ func NewServerWithBasePath(listen, token, basePath string, st *store.Store, hook
 	mux.Handle("POST /api/geoip/batch", s.auth(http.HandlerFunc(s.handleGeoIPBatch)))
 
 	mux.Handle("GET /api/btn/status", s.auth(http.HandlerFunc(s.handleBTNStatus)))
+	mux.Handle("GET /api/btn/rules", s.auth(http.HandlerFunc(s.handleBTNRules)))
 	mux.Handle("GET /api/btn/ip", s.auth(http.HandlerFunc(s.handleBTNQueryIP)))
 	mux.Handle("GET /api/btn/lookup", s.auth(http.HandlerFunc(s.handleBTNLookup)))
 	mux.Handle("GET /api/btn/comments", s.auth(http.HandlerFunc(s.handleBTNListComments)))
@@ -419,6 +420,17 @@ func (s *Server) handleBTNStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, c.Status())
+}
+
+func (s *Server) handleBTNRules(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
+	var c *btn.Client
+	if s.hooks.GetBTNClient != nil {
+		c = s.hooks.GetBTNClient()
+	}
+	writeJSON(w, http.StatusOK, c.QueryCloudRules(q.Get("category"), q.Get("q"), page, pageSize))
 }
 
 func (s *Server) getIPQuery(w http.ResponseWriter) *btn.IPQueryClient {
