@@ -168,7 +168,7 @@ func TestSubPathDeployment(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/banxunlei/", nil)
 	rec = httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `href="style.css"`) || !strings.Contains(rec.Body.String(), `src="app.js"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `href="style.css"`) || !strings.Contains(rec.Body.String(), `src="js/app.js"`) {
 		t.Fatalf("unexpected sub-path index status=%d", rec.Code)
 	}
 
@@ -226,7 +226,7 @@ func TestGeoIPBiliResolver(t *testing.T) {
 	}
 }
 
-func TestStaticVendorPurifyAndSecurityHeaders(t *testing.T) {
+func TestStaticVendorLitAndSecurityHeaders(t *testing.T) {
 	srv := NewServer("127.0.0.1:0", "tok", nil, Hooks{})
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -242,17 +242,24 @@ func TestStaticVendorPurifyAndSecurityHeaders(t *testing.T) {
 	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("expected X-Content-Type-Options nosniff, got %q", rec.Header().Get("X-Content-Type-Options"))
 	}
-	if !strings.Contains(rec.Body.String(), "vendor/purify.min.js") {
-		t.Fatalf("expected index.html to load vendor/purify.min.js")
+	if !strings.Contains(rec.Body.String(), `<bxl-app></bxl-app>`) || !strings.Contains(rec.Body.String(), `src="js/app.js"`) {
+		t.Fatalf("expected index.html to mount bxl-app via js/app.js")
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/vendor/purify.min.js", nil)
+	req = httptest.NewRequest(http.MethodGet, "/vendor/lit.min.js", nil)
 	rec = httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for /vendor/purify.min.js, got %d", rec.Code)
+		t.Fatalf("expected 200 for /vendor/lit.min.js, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "DOMPurify") {
-		t.Fatalf("expected purify.min.js to contain DOMPurify")
+	if !strings.Contains(rec.Body.String(), "LitElement") {
+		t.Fatalf("expected lit.min.js to export LitElement")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/js/pages/btn-rules.js", nil)
+	rec = httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /js/pages/btn-rules.js, got %d", rec.Code)
 	}
 }
