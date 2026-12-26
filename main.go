@@ -107,8 +107,6 @@ func (a *appState) initBTN(ctx context.Context, cfg Config) (*btn.Client, error)
 		AppID:         cfg.BTN.AppID,
 		AppSecret:     cfg.BTN.AppSecret,
 		Submit:        cfg.BTN.Submit,
-		SubmitSwarm:   cfg.BTN.SubmitSwarm,
-		SubmitPrivate: cfg.BTN.SubmitPrivate,
 		AppVersion:    appVersion,
 		ReportHistory: a.reportHistory,
 		OnAllowListUpdate: func(allowList *rules.IPList) {

@@ -371,39 +371,27 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 	g.SetLimit(5)
 
 	for _, t := range torrents {
-		if t.UpSpeed <= 0 {
-			addedMu.Lock()
-			torrentSnaps = append(torrentSnaps, ActiveTorrentSnapshot{
-				Hash:     t.Hash,
-				Name:     t.Name,
-				Size:     t.EffectiveSize(),
-				Progress: t.Progress,
-				UpSpeed:  t.UpSpeed,
-				Peers:    []ActivePeerSnapshot{},
-			})
-			addedMu.Unlock()
-			continue
-		}
 		t := t
 		g.Go(func() error {
 			peers, err := q.GetPeers(gctx, t.Hash)
 			if err != nil {
 				return err
 			}
+			isPriv, _ := q.ResolveIsPrivate(gctx, t)
 			if len(peers) == 0 {
 				addedMu.Lock()
 				torrentSnaps = append(torrentSnaps, ActiveTorrentSnapshot{
-					Hash:     t.Hash,
-					Name:     t.Name,
-					Size:     t.EffectiveSize(),
-					Progress: t.Progress,
-					UpSpeed:  t.UpSpeed,
-					Peers:    []ActivePeerSnapshot{},
+					Hash:      t.Hash,
+					Name:      t.Name,
+					Size:      t.EffectiveSize(),
+					Progress:  t.Progress,
+					UpSpeed:   t.UpSpeed,
+					IsPrivate: isPriv,
+					Peers:     []ActivePeerSnapshot{},
 				})
 				addedMu.Unlock()
 				return nil
 			}
-			isPriv, known := q.ResolveIsPrivate(gctx, t)
 			pcb, err := e.pcb.ForTorrent(gctx, t, peers)
 			if err != nil {
 				return err
@@ -418,7 +406,7 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 			peerSnaps := make([]ActivePeerSnapshot, 0, len(peers))
 			for _, p := range peers {
 				_, alreadyBanned := activeIPSet[p.IP]
-				if known && btnClient.CanSubmitSwarm(isPriv) && isAcceptableSwarmPeer(p) {
+				if isAcceptableSwarmPeer(p) {
 					localSwarm = append(localSwarm, store.SwarmObservation{
 						TorrentIdentifier:  torrentID,
 						TorrentIsPrivate:   isPriv,
@@ -476,7 +464,7 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 					BanAt:              nowMs,
 					ExpireAt:           until,
 					Unbanned:           false,
-					Reportable:         dec.reportable && known && btnClient.CanSubmitBans(isPriv),
+					Reportable:         dec.reportable,
 					PeerIP:             p.IP,
 					PeerPort:           p.Port,
 					PeerID:             p.PeerIdClient,
@@ -637,11 +625,11 @@ func (e *Engine) evaluatePeer(
 		}, true
 	}
 
-	// 6. BTN rule_peer_identity (cloud identity rules; not reported back to BTN to prevent feedback loops)
+	// 6. BTN rule_peer_identity (aligned with Java PBH / Sparkle3: server handles downstream filtering)
 	if btnClient != nil {
 		if ruleName, desc, ok := btnClient.MatchPeerIdentity(p.PeerIdClient, p.Client, p.IP, p.Port); ok {
 			return banDecision{
-				reportable:     false,
+				reportable:     true,
 				module:         "banxunlei.btn-peer-identity",
 				rule:           ruleName,
 				description:    desc,
@@ -650,12 +638,12 @@ func (e *Engine) evaluatePeer(
 		}
 	}
 
-	// 7. IP-based rules (skipped if matched BTN permissive list; never reported back to BTN)
+	// 7. IP-based rules (skipped if matched BTN permissive list)
 	if !permissive {
 		if btnClient != nil {
 			if comment, ok := btnClient.MatchDeny(p.IP); ok {
 				return banDecision{
-					reportable:     false,
+					reportable:     true,
 					module:         "banxunlei.btn-ip-denylist",
 					rule:           "btn-ip-denylist",
 					description:    "Matched BTN IP DenyList: " + comment,
@@ -665,7 +653,7 @@ func (e *Engine) evaluatePeer(
 		}
 		if comment, ok := extIPList.Match(p.IP); ok {
 			return banDecision{
-				reportable:     false,
+				reportable:     true,
 				module:         "banxunlei.external-ip-list",
 				rule:           "external-ip-list",
 				description:    "Matched external IP ban list: " + comment,
@@ -676,7 +664,7 @@ func (e *Engine) evaluatePeer(
 			if pfx, err := autoRangePrefix(p.IP); err == nil {
 				if until := rangeSnapshot[pfx]; until > now.UnixMilli() {
 					return banDecision{
-						reportable:     false,
+						reportable:     true,
 						module:         "banxunlei.auto-range-ban",
 						rangeExpiry:    until,
 						rule:           pfx.String(),

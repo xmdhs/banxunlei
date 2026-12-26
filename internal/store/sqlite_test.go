@@ -253,65 +253,58 @@ func TestSwarmBatchAndBanHistoryCleanup(t *testing.T) {
 	}
 }
 
-func TestLegacyReportingMigration(t *testing.T) {
+func TestReportableBansAndPendingSwarmsIncludePrivate(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "upgrade.db")
-	open := func() *Store {
-		t.Helper()
-		s, err := Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-	st := open()
-	add := func(ip string, private bool) {
-		t.Helper()
-		_, err := st.InsertBan(ctx, BanRecord{PeerIP: ip, ExpireAt: time.Now().Add(time.Hour).UnixMilli(), Reportable: true, TorrentIsPrivate: private})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = st.UpsertSwarmObservation(ctx, SwarmObservation{PeerIP: ip, TorrentIsPrivate: private, Downloader: "dl", Uploaded: 100}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	add("192.0.2.1", false)
-	if _, err := st.db.Exec(`DELETE FROM kv_meta WHERE key='btn.consent.v1'`); err != nil {
+	st, err := Open(filepath.Join(t.TempDir(), "reportable.db"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	st = open()
-	add("192.0.2.2", true)
-	add("192.0.2.3", false)
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	st = open()
 	defer st.Close()
-	active, err := st.ActiveBans(ctx, time.Now().UnixMilli())
-	if err != nil || len(active) != 3 {
-		t.Fatalf("迁移不应删除封禁: %v %v", active, err)
+
+	for _, tc := range []struct {
+		ip         string
+		private    bool
+		reportable bool
+		module     string
+	}{
+		{"192.0.2.1", false, true, "banxunlei.peer-id-blacklist"},
+		{"192.0.2.2", true, true, "banxunlei.btn-ip-denylist"},
+		{"192.0.2.3", false, false, "Manual"},
+	} {
+		_, err := st.InsertBan(ctx, BanRecord{
+			PeerIP:           tc.ip,
+			ExpireAt:         time.Now().Add(time.Hour).UnixMilli(),
+			Reportable:       tc.reportable,
+			TorrentIsPrivate: tc.private,
+			Module:           tc.module,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = st.UpsertSwarmObservation(ctx, SwarmObservation{
+			PeerIP:           tc.ip,
+			TorrentIsPrivate: tc.private,
+			Downloader:       "dl",
+			Uploaded:         100,
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for allowPrivate, want := range map[bool]int{false: 1, true: 2} {
-		bans, err := st.ReportableBans(ctx, 0, 10, allowPrivate)
-		if err != nil || len(bans) != want {
-			t.Fatalf("封禁上报范围错误: %v %v", bans, err)
-		}
-		swarm, err := st.PendingSwarms(ctx, 10, allowPrivate)
-		if err != nil || len(swarm) != want {
-			t.Fatalf("Swarm 上报范围错误: %v %v", swarm, err)
-		}
-		for _, row := range bans {
-			if row.PeerIP == "192.0.2.1" {
-				t.Fatal("旧版封禁不应上报")
-			}
-		}
-		for _, row := range swarm {
-			if row.PeerIP == "192.0.2.1" {
-				t.Fatal("旧版 Swarm 不应上报")
-			}
-		}
+
+	bans, err := st.ReportableBans(ctx, 0, 10)
+	if err != nil || len(bans) != 2 {
+		t.Fatalf("expected 2 reportable bans (public + private, excluding Manual), got %d err=%v", len(bans), err)
+	}
+	cntBans, err := st.CountPendingReportableBans(ctx, 0)
+	if err != nil || cntBans != 2 {
+		t.Fatalf("expected pending reportable bans = 2, got %d err=%v", cntBans, err)
+	}
+	swarms, err := st.PendingSwarms(ctx, 10)
+	if err != nil || len(swarms) != 3 {
+		t.Fatalf("expected 3 pending swarms (public + private), got %d err=%v", len(swarms), err)
+	}
+	cntSwarms, err := st.CountPendingSwarms(ctx)
+	if err != nil || cntSwarms != 3 {
+		t.Fatalf("expected pending swarms = 3, got %d err=%v", cntSwarms, err)
 	}
 }

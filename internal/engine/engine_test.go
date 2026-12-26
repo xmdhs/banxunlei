@@ -23,6 +23,8 @@ type fakeQB struct {
 	banned      []string
 	bannedPeers []string
 	peer        qbittorrent.Peer
+	peers       map[string]qbittorrent.Peer
+	upSpeed     *int64
 	private     *bool
 	failWrite   bool
 	writes      int
@@ -78,12 +80,20 @@ func (f *fakeQB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.banned = strings.Fields(*data.IPs)
 	case "/api/v2/torrents/info":
-		if f.peer.IP == "" {
+		if f.peer.IP == "" && len(f.peers) == 0 {
 			w.Write([]byte("[]"))
 			return
 		}
-		enc.Encode([]qbittorrent.TorrentsInfo{{Hash: "0123456789abcdef0123456789abcdef01234567", UpSpeed: 100, TotalSize: 100000000, IsPrivate: f.private}})
+		up := int64(100)
+		if f.upSpeed != nil {
+			up = *f.upSpeed
+		}
+		enc.Encode([]qbittorrent.TorrentsInfo{{Hash: "0123456789abcdef0123456789abcdef01234567", UpSpeed: up, TotalSize: 100000000, IsPrivate: f.private}})
 	case "/api/v2/sync/torrentPeers":
+		if len(f.peers) > 0 {
+			enc.Encode(map[string]any{"peers": f.peers})
+			return
+		}
 		enc.Encode(map[string]any{"peers": map[string]any{"peer": f.peer}})
 	default:
 		http.NotFound(w, r)
@@ -226,22 +236,23 @@ func TestRangeDoesNotRenew(t *testing.T) {
 	}
 }
 
-func TestReportingConsentAtObservation(t *testing.T) {
+func TestReportingAlignedWithJavaPBH(t *testing.T) {
 	ctx := t.Context()
 	pub, priv := false, true
+	zeroUp := int64(0)
 	for _, tc := range []struct {
 		name        string
 		opts        btn.Options
 		private     *bool
-		bans, swarm int
+		upSpeed     *int64
+		wantPrivate bool
 	}{
-		{"禁用", btn.Options{}, &pub, 0, 0},
-		{"只读", btn.Options{Enabled: true}, &pub, 0, 0},
-		{"只上报封禁", btn.Options{Enabled: true, Submit: true}, &pub, 1, 0},
-		{"公有种子", btn.Options{Enabled: true, Submit: true, SubmitSwarm: true}, &pub, 1, 1},
-		{"私有种子", btn.Options{Enabled: true, Submit: true, SubmitSwarm: true}, &priv, 0, 0},
-		{"未知类型", btn.Options{Enabled: true, Submit: true, SubmitSwarm: true, SubmitPrivate: true}, nil, 0, 0},
-		{"允许私有种子", btn.Options{Enabled: true, Submit: true, SubmitSwarm: true, SubmitPrivate: true}, &priv, 1, 1},
+		{"BTN禁用时仍记录本地可上报与Swarm", btn.Options{}, &pub, nil, false},
+		{"BTN只读时仍记录本地可上报与Swarm", btn.Options{Enabled: true}, &pub, nil, false},
+		{"公开种子", btn.Options{Enabled: true, Submit: true}, &pub, nil, false},
+		{"私有种子", btn.Options{Enabled: true, Submit: true}, &priv, nil, true},
+		{"未知私有状态按false处理", btn.Options{Enabled: true, Submit: true}, nil, nil, false},
+		{"无上传速度的活跃种子同样扫描并上报", btn.Options{Enabled: true, Submit: true}, &pub, &zeroUp, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testStore(t)
@@ -253,19 +264,117 @@ func TestReportingConsentAtObservation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			f := &fakeQB{peer: qbittorrent.Peer{IP: "192.0.2.5", Client: "Bad"}, private: tc.private}
+			f := &fakeQB{
+				peer:    qbittorrent.Peer{IP: "192.0.2.5", Port: 6881, Client: "Bad", Downloaded: 4096},
+				private: tc.private,
+				upSpeed: tc.upSpeed,
+			}
 			if err = e.Scan(ctx, f.connect(t)); err != nil {
 				t.Fatal(err)
 			}
-			bans, err := st.ReportableBans(ctx, 0, 10, true)
-			if err != nil || len(bans) != tc.bans {
-				t.Fatalf("可上报封禁: %d, %v", len(bans), err)
+			bans, err := st.ReportableBans(ctx, 0, 10)
+			if err != nil || len(bans) != 1 || bans[0].TorrentIsPrivate != tc.wantPrivate {
+				t.Fatalf("可上报封禁: %+v, err=%v (wantPrivate=%v)", bans, err, tc.wantPrivate)
 			}
-			swarm, err := st.PendingSwarms(ctx, 10, true)
-			if err != nil || len(swarm) != tc.swarm {
-				t.Fatalf("可上报 Swarm: %d, %v", len(swarm), err)
+			swarm, err := st.PendingSwarms(ctx, 10)
+			if err != nil || len(swarm) != 1 || swarm[0].TorrentIsPrivate != tc.wantPrivate {
+				t.Fatalf("可上报 Swarm: %+v, err=%v (wantPrivate=%v)", swarm, err, tc.wantPrivate)
 			}
 		})
+	}
+}
+
+func TestAllAutomaticRuleModulesReportableAndNonBTFiltered(t *testing.T) {
+	ctx := t.Context()
+	st := testStore(t)
+	// Seed cached BTN denylist & peer_identity rules to verify BTN-triggered bans are also reportable.
+	if err := st.SetMeta(ctx, "btn.ip_denylist.value", "198.51.100.10/32 # cloud deny\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMeta(ctx, "btn.rule_peer_identity.value", `{"version":"r1","peer_id":{"cloud-id":["{\"method\":\"STARTS_WITH\",\"content\":\"-BAD0\"}"]}}`); err != nil {
+		t.Fatal(err)
+	}
+	// Seed an existing direct ban in 203.0.113.0/24 so AutoRangeBan triggers on 203.0.113.2.
+	if _, err := st.InsertBan(ctx, store.BanRecord{
+		BanAt:      time.Now().UnixMilli(),
+		ExpireAt:   time.Now().Add(time.Hour).UnixMilli(),
+		Reportable: false,
+		PeerIP:     "203.0.113.1",
+		Module:     "Manual",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := btn.NewClient(ctx, btn.Options{Enabled: true, Submit: true}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("198.51.100.20/32 # ext\n"))
+	}))
+	defer extSrv.Close()
+
+	e, err := New(ctx, st, client, Options{
+		AutoRangeBan:       true,
+		ExternalBanListURL: extSrv.URL,
+		PCB:                rules.DefaultPCBConfig(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.UpdateExternalList(ctx, extSrv.Client()); err != nil {
+		t.Fatal(err)
+	}
+
+	pub := false
+	f := &fakeQB{
+		private: &pub,
+		peers: map[string]qbittorrent.Peer{
+			"198.51.100.10:6881":  {IP: "198.51.100.10", Port: 6881, Client: "Normal", Uploaded: 100},
+			"198.51.100.11:6881":  {IP: "198.51.100.11", Port: 6881, PeerIdClient: "-BAD0123-", Client: "Foo", Uploaded: 100},
+			"198.51.100.20:6881":  {IP: "198.51.100.20", Port: 6881, Client: "Normal", Uploaded: 100},
+			"203.0.113.2:6881":    {IP: "203.0.113.2", Port: 6881, Client: "Normal", Uploaded: 100},
+			"http-webseed:80":     {IP: "198.51.100.10", Port: 80, Connection: "HTTPS", Client: "WebSeed", Uploaded: 100},
+			"example.onion:6881":  {IP: "198.51.100.99", Port: 6881, Client: "Tor", Uploaded: 100},
+			"example.i2p:6881":    {IP: "198.51.100.98", Port: 6881, Client: "I2P", Uploaded: 100},
+		},
+	}
+	q := f.connect(t)
+	if err := e.Scan(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	// Manual ban remains non-reportable.
+	if err := e.ManualBanIP(ctx, q, "198.51.100.30", "manual test", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	bans, err := st.ReportableBans(ctx, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotMods := map[string]bool{}
+	for _, b := range bans {
+		gotMods[b.Module] = true
+	}
+	for _, want := range []string{
+		"banxunlei.btn-ip-denylist",
+		"banxunlei.btn-peer-identity",
+		"banxunlei.external-ip-list",
+		"banxunlei.auto-range-ban",
+	} {
+		if !gotMods[want] {
+			t.Fatalf("expected module %s to be reportable, got modules=%v", want, gotMods)
+		}
+	}
+	if gotMods["Manual"] || len(bans) != 4 {
+		t.Fatalf("expected exactly 4 reportable automatic bans (excluding Manual), got %d modules=%v", len(bans), gotMods)
+	}
+
+	swarms, err := st.PendingSwarms(ctx, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(swarms) != 4 {
+		t.Fatalf("expected 4 BT swarm peers (filtering HTTPS/.onion/.i2p), got %d: %+v", len(swarms), swarms)
 	}
 }
 

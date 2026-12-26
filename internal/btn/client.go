@@ -39,8 +39,6 @@ type Options struct {
 	AppID             string
 	AppSecret         string
 	Submit            bool
-	SubmitSwarm       bool
-	SubmitPrivate     bool
 	AppVersion        string
 	ReportHistory     *ReportHistory
 	OnAllowListUpdate func(allowList *rules.IPList)
@@ -186,12 +184,12 @@ func ensureMetaRandom(ctx context.Context, st *store.Store, key string, numBytes
 	return val, nil
 }
 
-func (c *Client) CanSubmitBans(private bool) bool {
-	return c != nil && c.opts.Enabled && c.opts.Submit && (!private || c.opts.SubmitPrivate)
+func (c *Client) CanSubmitBans() bool {
+	return c != nil && c.opts.Enabled && c.opts.Submit
 }
 
-func (c *Client) CanSubmitSwarm(private bool) bool {
-	return c != nil && c.opts.Enabled && c.opts.Submit && c.opts.SubmitSwarm && (!private || c.opts.SubmitPrivate)
+func (c *Client) CanSubmitSwarm() bool {
+	return c != nil && c.opts.Enabled && c.opts.Submit
 }
 
 func (c *Client) Start(parent context.Context) {
@@ -376,7 +374,7 @@ func (c *Client) startAbilities(parent, ctx context.Context, raw map[string]json
 
 	if ac, ok := parseBase("submit_bans"); ok {
 		c.setAbilityConfig("submit_bans", ac)
-		if c.CanSubmitBans(false) {
+		if c.CanSubmitBans() {
 			c.setAbilityStatus(AbilityStatus{Name: "submit_bans", Enabled: true, LastSuccess: true, LastMessage: "Standby"})
 			go c.runScheduled(ctx, ac.Interval, ac.RandomInitialDelay, false, func() {
 				c.submitBans(ctx, ac)
@@ -386,7 +384,7 @@ func (c *Client) startAbilities(parent, ctx context.Context, raw map[string]json
 
 	if ac, ok := parseBase("submit_swarm"); ok {
 		c.setAbilityConfig("submit_swarm", ac)
-		if c.CanSubmitSwarm(false) {
+		if c.CanSubmitSwarm() {
 			c.setAbilityStatus(AbilityStatus{Name: "submit_swarm", Enabled: true, LastSuccess: true, LastMessage: "Standby"})
 			go c.runScheduled(ctx, ac.Interval, ac.RandomInitialDelay, false, func() {
 				c.submitSwarm(ctx, ac)
@@ -729,6 +727,29 @@ type btnBanDTO struct {
 	DownloaderType     string  `json:"downloader_type"`
 }
 
+// btnModuleName maps local banxunlei module identifiers to PeerBanHelper Java class names
+// so Sparkle3's downstream analysis and IP statistics whitelists recognize them.
+func btnModuleName(local string) string {
+	switch local {
+	case "banxunlei.peer-id-blacklist":
+		return "com.ghostchu.peerbanhelper.module.impl.rule.PeerIdBlacklist"
+	case "banxunlei.client-name-blacklist":
+		return "com.ghostchu.peerbanhelper.module.impl.rule.ClientNameBlacklist"
+	case "banxunlei.builtin-script":
+		return "com.ghostchu.peerbanhelper.module.impl.rule.ExpressionRule"
+	case "banxunlei.progress-cheat-blocker":
+		return "com.ghostchu.peerbanhelper.module.impl.rule.ProgressCheatBlocker"
+	case "banxunlei.btn-peer-identity", "banxunlei.btn-ip-denylist":
+		return "com.ghostchu.peerbanhelper.module.impl.rule.BtnNetworkOnline"
+	case "banxunlei.external-ip-list":
+		return "com.ghostchu.peerbanhelper.module.impl.rule.IPBlackRuleList"
+	case "banxunlei.auto-range-ban":
+		return "com.ghostchu.peerbanhelper.module.impl.rule.AutoRangeBan"
+	default:
+		return local
+	}
+}
+
 func (c *Client) submitBans(ctx context.Context, ac baseAbilityConfig) {
 	if c.store == nil {
 		return
@@ -742,7 +763,7 @@ func (c *Client) submitBans(ctx context.Context, ac baseAbilityConfig) {
 
 	totalSent := 0
 	for {
-		records, err := c.store.ReportableBans(ctx, cursor, 100, c.opts.SubmitPrivate)
+		records, err := c.store.ReportableBans(ctx, cursor, 100)
 		if err != nil {
 			nowMs := time.Now().UnixMilli()
 			c.reportHistory.Add(ReportRecord{
@@ -762,6 +783,7 @@ func (c *Client) submitBans(ctx context.Context, ac baseAbilityConfig) {
 		bans := make([]btnBanDTO, 0, len(records))
 		items := make([]ReportItemSummary, 0, min(len(records), maxReportItemsPerRecord))
 		for _, r := range records {
+			mod := btnModuleName(r.Module)
 			bans = append(bans, btnBanDTO{
 				BanAt:              r.BanAt,
 				PeerIP:             r.PeerIP,
@@ -776,7 +798,7 @@ func (c *Client) submitBans(ctx context.Context, ac baseAbilityConfig) {
 				FromPeerTraffic:    r.FromPeerTraffic,
 				ToPeerTraffic:      r.ToPeerTraffic,
 				DownloaderProgress: r.DownloaderProgress,
-				Module:             r.Module,
+				Module:             mod,
 				Rule:               r.Rule,
 				Description:        r.Description,
 				StructuredData:     r.StructuredData,
@@ -788,7 +810,7 @@ func (c *Client) submitBans(ctx context.Context, ac baseAbilityConfig) {
 					PeerPort:         r.PeerPort,
 					PeerClientName:   r.PeerClientName,
 					PeerID:           r.PeerID,
-					Module:           r.Module,
+					Module:           mod,
 					Rule:             r.Rule,
 					TorrentIsPrivate: r.TorrentIsPrivate,
 					PeerProgress:     r.PeerProgress,
@@ -866,10 +888,10 @@ func (c *Client) submitSwarm(ctx context.Context, ac baseAbilityConfig) {
 	if c.store == nil {
 		return
 	}
-	const batchSize = 500
+	const batchSize = 1000
 	totalSent := 0
 	for {
-		records, err := c.store.PendingSwarms(ctx, batchSize, c.opts.SubmitPrivate)
+		records, err := c.store.PendingSwarms(ctx, batchSize)
 		if err != nil {
 			nowMs := time.Now().UnixMilli()
 			c.reportHistory.Add(ReportRecord{

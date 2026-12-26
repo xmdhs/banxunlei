@@ -207,15 +207,6 @@ CREATE TABLE IF NOT EXISTS swarm_tracker (
 
 CREATE INDEX IF NOT EXISTS idx_swarm_tracker_dirty ON swarm_tracker(dirty, last_time_seen);
 CREATE INDEX IF NOT EXISTS idx_swarm_tracker_seen ON swarm_tracker(last_time_seen);
-
--- 旧版没有记录采集时的授权状态，不能把存量数据当作已获准上报的数据。
-BEGIN;
-UPDATE ban_history SET reportable = 0 WHERE reportable = 1
-    AND NOT EXISTS(SELECT 1 FROM kv_meta WHERE key='btn.consent.v1');
-UPDATE swarm_tracker SET dirty = 0, downloader = 'legacy:' || downloader
-    WHERE NOT EXISTS(SELECT 1 FROM kv_meta WHERE key='btn.consent.v1');
-INSERT OR IGNORE INTO kv_meta VALUES('btn.consent.v1','1',0);
-COMMIT;
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate sqlite: %w", err)
@@ -387,10 +378,10 @@ FROM ban_history `+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, queryArgs...)
 }
 
 func (s *Store) ListReportableBansAfter(ctx context.Context, afterID int64, limit int) ([]BanRecord, error) {
-	return s.ReportableBans(ctx, afterID, limit, false)
+	return s.ReportableBans(ctx, afterID, limit)
 }
 
-func (s *Store) ReportableBans(ctx context.Context, afterID int64, limit int, allowPrivate bool) ([]BanRecord, error) {
+func (s *Store) ReportableBans(ctx context.Context, afterID int64, limit int) ([]BanRecord, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
@@ -401,10 +392,10 @@ SELECT id, ban_at, expire_at, unbanned, reportable,
 	torrent_hash, torrent_name, torrent_identifier, torrent_is_private, torrent_size, downloader_progress,
 	module, rule, description, structured_data
 FROM ban_history
-WHERE reportable = 1 AND id > ? AND (torrent_is_private = 0 OR ?)
+WHERE reportable = 1 AND id > ?
 ORDER BY id ASC
 LIMIT ?
-`, afterID, allowPrivate, limit)
+`, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -421,13 +412,13 @@ LIMIT ?
 	return list, rows.Err()
 }
 
-func (s *Store) CountPendingReportableBans(ctx context.Context, afterID int64, allowPrivate bool) (int64, error) {
+func (s *Store) CountPendingReportableBans(ctx context.Context, afterID int64) (int64, error) {
 	var n int64
 	err := s.db.QueryRowContext(ctx, `
 SELECT COUNT(*)
 FROM ban_history
-WHERE reportable = 1 AND id > ? AND (torrent_is_private = 0 OR ?)
-`, afterID, allowPrivate).Scan(&n)
+WHERE reportable = 1 AND id > ?
+`, afterID).Scan(&n)
 	return n, err
 }
 
@@ -730,12 +721,12 @@ WHERE id = ?
 }
 
 func (s *Store) ListDirtySwarms(ctx context.Context, limit int) ([]SwarmRecord, error) {
-	return s.PendingSwarms(ctx, limit, false)
+	return s.PendingSwarms(ctx, limit)
 }
 
-func (s *Store) PendingSwarms(ctx context.Context, limit int, allowPrivate bool) ([]SwarmRecord, error) {
+func (s *Store) PendingSwarms(ctx context.Context, limit int) ([]SwarmRecord, error) {
 	if limit <= 0 || limit > 2000 {
-		limit = 500
+		limit = 1000
 	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, torrent_identifier, torrent_is_private, torrent_size, downloader, downloader_progress,
@@ -743,10 +734,10 @@ SELECT id, torrent_identifier, torrent_is_private, torrent_size, downloader, dow
 	to_peer_traffic, to_peer_traffic_offset, from_peer_traffic, from_peer_traffic_offset,
 	first_time_seen, last_time_seen
 FROM swarm_tracker
-WHERE dirty = 1 AND (torrent_is_private = 0 OR ?)
+WHERE dirty = 1
 ORDER BY last_time_seen ASC, id ASC
 LIMIT ?
-`, allowPrivate, limit)
+`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -770,13 +761,13 @@ LIMIT ?
 	return list, rows.Err()
 }
 
-func (s *Store) CountPendingSwarms(ctx context.Context, allowPrivate bool) (int64, error) {
+func (s *Store) CountPendingSwarms(ctx context.Context) (int64, error) {
 	var n int64
 	err := s.db.QueryRowContext(ctx, `
 SELECT COUNT(*)
 FROM swarm_tracker
-WHERE dirty = 1 AND (torrent_is_private = 0 OR ?)
-`, allowPrivate).Scan(&n)
+WHERE dirty = 1
+`).Scan(&n)
 	return n, err
 }
 

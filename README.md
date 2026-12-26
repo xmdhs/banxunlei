@@ -12,7 +12,7 @@
 - **BTN 协同网络支持（基于 BTN-Spec 2.0.1 / PeerBanHelper）**：
   - 协议协商（`config` / `reconfigure`）、PoW 验证码自动求解、心跳与公网 IP 识别（`heartbeat`）。
   - 云端规则同步：`ip_allowlist`（命中后自动解封）、`ip_permissivelist`、`ip_denylist`、`rule_peer_identity`。
-  - 封禁与 Swarm 上报（`submit_bans`、`submit_swarm`，GZIP 压缩分批提交 + PoW 求解；`submit_bans` 仅上报本地可信规则命中记录防止云端回环污染，`submit_swarm` 按增量偏移上报活跃 peer 流量并自动处理重连计数重置）。
+  - 封禁与 Swarm 上报（`submit_bans`、`submit_swarm`，GZIP 压缩分批提交 + PoW 求解；行为与 Java 版 `PeerBanHelper` 及 `Sparkle3` 对齐，由统一 `BTN.Submit` 开关控制全量上报自动封禁与活跃 Peer Swarm 增量流量，模块名自动映射为 Java 标准类名）。
   - WebUI 集成 BTN IP 档案查询与社区评论（`ip_query`）。
 - **内嵌 WebUI 与 SQLite 持久化**：
   - 零前端构建依赖，单二进制文件通过 `//go:embed` 内嵌浅色模式控制台，支持 Token 鉴权、总览与实时活跃种子/在线 Peer、封禁名单（手动封禁/一键清空/解封）、历史封禁日志、种子封禁统计、IP 本地档案与 BTN 社区评论、趋势图表与 Top IP 排行、规则总览以及表单/JSON 双模式配置热重载。
@@ -52,9 +52,7 @@ CGO_ENABLED=1 go build -tags "libsqlite3" -trimpath -ldflags="-s -w" -o banxunle
 以下选项默认均为 `false`：
 
 - `BTN.Enabled`：启用 BTN 网络及缓存规则。可前往 `https://sparkle.pbh-btn.com` 申请 `AppID` 与 `AppSecret`。
-- `BTN.Submit`：在启用 BTN 后允许上报本地规则产生的封禁。关闭时产生的封禁仍保留在本地历史中，不会在以后开启时补报。
-- `BTN.SubmitSwarm`：需要同时启用 `Enabled` 和 `Submit`。允许采集并上报 Swarm，包括 Peer IP、端口、客户端、流量、进度和种子标识符等。未启用时不写入新的 Swarm 记录。
-- `BTN.SubmitPrivate`：允许上述上报包含私有种子。无法确定私有状态时始终不上报。升级时旧版未记录授权状态的待报数据不会发送。
+- `BTN.Submit`：对齐 Java 版 `PeerBanHelper` 单一开关设计。在启用 BTN 后同时开启封禁上报（`submit_bans`，上报除手动封禁外的全部规则命中，并映射为标准 Java 模块类名）与 Swarm 上报（`submit_swarm`，按增量偏移上报活跃 Peer 流量并自动处理重连重置）；包含公开与私有种子（私有种子仅上传不可逆摘要哈希与 `torrent_is_private` 标记，由服务端隔离展示）。
 
 WebUI 保存配置时会先检查规则和变更后的下载器登录信息。`DataDir`、`WebUI.Listen` 和 `WebUI.Enabled` 不能热切换，需直接修改配置文件并重启。
 

@@ -12,13 +12,11 @@ import (
 )
 
 type BTNConfig struct {
-	Enabled       bool   `json:"Enabled"`
-	ConfigURL     string `json:"ConfigURL"`
-	AppID         string `json:"AppID"`
-	AppSecret     string `json:"AppSecret"`
-	Submit        bool   `json:"Submit"`
-	SubmitSwarm   bool   `json:"SubmitSwarm"`
-	SubmitPrivate bool   `json:"SubmitPrivate"`
+	Enabled   bool   `json:"Enabled"`
+	ConfigURL string `json:"ConfigURL"`
+	AppID     string `json:"AppID"`
+	AppSecret string `json:"AppSecret"`
+	Submit    bool   `json:"Submit"`
 }
 
 type WebUIConfig struct {

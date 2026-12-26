@@ -57,8 +57,6 @@ export class BxlConfig extends LightElement {
       ClientNameBlacklist: "",
       BTNEnabled: false,
       BTNSubmit: false,
-      BTNSubmitSwarm: false,
-      BTNSubmitPrivate: false,
       BTNConfigURL: "",
       BTNAppID: "",
       BTNAppSecret: "",
@@ -91,8 +89,6 @@ export class BxlConfig extends LightElement {
       ClientNameBlacklist: (rules.ClientNameBlacklist || []).join("\n"),
       BTNEnabled: !!btn.Enabled,
       BTNSubmit: !!btn.Submit,
-      BTNSubmitSwarm: !!btn.SubmitSwarm,
-      BTNSubmitPrivate: !!btn.SubmitPrivate,
       BTNConfigURL: btn.ConfigURL || "",
       BTNAppID: btn.AppID || "",
       BTNAppSecret: btn.AppSecret || "",
@@ -133,12 +129,12 @@ export class BxlConfig extends LightElement {
     base.BTN = Object.assign({}, base.BTN || {}, {
       Enabled: !!f.BTNEnabled,
       Submit: !!f.BTNSubmit,
-      SubmitSwarm: !!f.BTNSubmitSwarm,
-      SubmitPrivate: !!f.BTNSubmitPrivate,
       ConfigURL: String(f.BTNConfigURL || "").trim(),
       AppID: String(f.BTNAppID || "").trim(),
       AppSecret: String(f.BTNAppSecret || "").trim(),
     });
+    delete base.BTN.SubmitSwarm;
+    delete base.BTN.SubmitPrivate;
 
     return base;
   }
@@ -471,25 +467,7 @@ export class BxlConfig extends LightElement {
                       .checked=${f.BTNSubmit}
                       @change=${(e) => this._setField("BTNSubmit", e.target.checked)}
                     />
-                    允许上报封禁 (submit_bans)
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.BTNSubmitSwarm}
-                      @change=${(e) =>
-                        this._setField("BTNSubmitSwarm", e.target.checked)}
-                    />
-                    允许上报 Swarm (submit_swarm)
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.BTNSubmitPrivate}
-                      @change=${(e) =>
-                        this._setField("BTNSubmitPrivate", e.target.checked)}
-                    />
-                    允许上报私有种子
+                    允许上报数据（submit_bans + submit_swarm，含私有种子哈希，对齐 Java 版）
                   </label>
                 </div>
                 <div class="form-grid">

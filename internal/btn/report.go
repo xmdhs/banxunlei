@@ -59,7 +59,6 @@ type ReportStatus struct {
 	ConfigResult       string              `json:"config_result"`
 	SubmitBansEnabled  bool                `json:"submit_bans_enabled"`
 	SubmitSwarmEnabled bool                `json:"submit_swarm_enabled"`
-	SubmitPrivate      bool                `json:"submit_private"`
 	Authenticated      bool                `json:"authenticated"`
 	Bans               ReportChannelStatus `json:"bans"`
 	Swarm              ReportChannelStatus `json:"swarm"`
@@ -226,8 +225,8 @@ func (c *Client) ReportStatus(ctx context.Context, filterType string) ReportStat
 		return ch
 	}
 
-	bansCh := buildChannel("submit_bans", c.CanSubmitBans(false), banNegotiated, banCfg, banAb, banHasStatus)
-	swarmCh := buildChannel("submit_swarm", c.CanSubmitSwarm(false), swarmNegotiated, swarmCfg, swarmAb, swarmHasStatus)
+	bansCh := buildChannel("submit_bans", c.CanSubmitBans(), banNegotiated, banCfg, banAb, banHasStatus)
+	swarmCh := buildChannel("submit_swarm", c.CanSubmitSwarm(), swarmNegotiated, swarmCfg, swarmAb, swarmHasStatus)
 
 	if c.store != nil {
 		cursor := int64(0)
@@ -237,10 +236,10 @@ func (c *Client) ReportStatus(ctx context.Context, filterType string) ReportStat
 			}
 		}
 		bansCh.Cursor = cursor
-		if n, err := c.store.CountPendingReportableBans(ctx, cursor, c.opts.SubmitPrivate); err == nil {
+		if n, err := c.store.CountPendingReportableBans(ctx, cursor); err == nil {
 			bansCh.PendingCount = n
 		}
-		if n, err := c.store.CountPendingSwarms(ctx, c.opts.SubmitPrivate); err == nil {
+		if n, err := c.store.CountPendingSwarms(ctx); err == nil {
 			swarmCh.PendingCount = n
 		}
 	}
@@ -250,9 +249,8 @@ func (c *Client) ReportStatus(ctx context.Context, filterType string) ReportStat
 		BTNEnabled:         c.opts.Enabled,
 		ConfigSuccess:      cfgOK,
 		ConfigResult:       cfgRes,
-		SubmitBansEnabled:  c.CanSubmitBans(false),
-		SubmitSwarmEnabled: c.CanSubmitSwarm(false),
-		SubmitPrivate:      c.opts.SubmitPrivate,
+		SubmitBansEnabled:  c.CanSubmitBans(),
+		SubmitSwarmEnabled: c.CanSubmitSwarm(),
 		Authenticated:      strings.TrimSpace(c.opts.AppID) != "" && strings.TrimSpace(c.opts.AppSecret) != "",
 		Bans:               bansCh,
 		Swarm:              swarmCh,

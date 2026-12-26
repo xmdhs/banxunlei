@@ -184,7 +184,25 @@ func (q *Qbit) GetPeers(ctx context.Context, hash string) ([]Peer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("GetPeers: %w", err)
 	}
-	return lo.Values(t.Peers), nil
+	peers := make([]Peer, 0, len(t.Peers))
+	for key, p := range t.Peers {
+		if strings.EqualFold(p.Connection, "HTTP") ||
+			strings.EqualFold(p.Connection, "HTTPS") ||
+			strings.EqualFold(p.Connection, "Web") {
+			continue
+		}
+		if strings.TrimSpace(p.IP) == "" {
+			continue
+		}
+		lowerKey := strings.ToLower(key)
+		lowerIP := strings.ToLower(p.IP)
+		if strings.Contains(lowerKey, ".onion") || strings.Contains(lowerKey, ".i2p") ||
+			strings.Contains(lowerIP, ".onion") || strings.Contains(lowerIP, ".i2p") {
+			continue
+		}
+		peers = append(peers, p)
+	}
+	return peers, nil
 }
 
 func (q *Qbit) BannedIPs(ctx context.Context) ([]string, error) {

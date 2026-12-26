@@ -390,11 +390,11 @@ export class BxlBtnReport extends LightElement {
             </span>
           </div>
           <div>
-            <span class="k">私有种子上报</span>
+            <span class="k">上报范围</span>
             <span class="v">
-              ${d.submit_private
-                ? html`<span class="pill warn">允许私种</span>`
-                : html`<span class="pill">仅公开种子</span>`}
+              ${d.submit_bans_enabled || d.submit_swarm_enabled
+                ? html`<span class="pill ok">全量上报（含私种不可逆哈希）</span>`
+                : html`<span class="pill">未开启上报</span>`}
             </span>
           </div>
           <div>

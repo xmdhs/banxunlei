@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,6 +57,8 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 		submittedSwarms atomic.Int32
 		gotGzip         atomic.Bool
 		gotSwarmGzip    atomic.Bool
+		banMu           sync.Mutex
+		banModules      []string
 	)
 
 	var srv *httptest.Server
@@ -129,6 +132,13 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 				return
 			}
 			submittedBans.Add(int32(len(payload.Bans)))
+			banMu.Lock()
+			for _, b := range payload.Bans {
+				if m, ok := b["module"].(string); ok {
+					banModules = append(banModules, m)
+				}
+			}
+			banMu.Unlock()
 			w.WriteHeader(http.StatusOK)
 		case "/ping/syncSwarm":
 			if r.Header.Get("Content-Encoding") == "gzip" {
@@ -163,7 +173,7 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 	defer st.Close()
 
 	ctx := context.Background()
-	// Insert one reportable ban and one non-reportable ban
+	// Insert two reportable bans (public + private, including BTN denylist) and one non-reportable Manual ban
 	_, err = st.InsertBan(ctx, store.BanRecord{
 		BanAt:             time.Now().UnixMilli(),
 		ExpireAt:          time.Now().Add(time.Hour).UnixMilli(),
@@ -178,22 +188,37 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 		Rule:              "STARTS_WITH:-XL",
 	})
 	if err != nil {
-		t.Fatalf("insert reportable ban: %v", err)
+		t.Fatalf("insert reportable ban #1: %v", err)
+	}
+	_, err = st.InsertBan(ctx, store.BanRecord{
+		BanAt:             time.Now().UnixMilli(),
+		ExpireAt:          time.Now().Add(time.Hour).UnixMilli(),
+		Reportable:        true,
+		TorrentIsPrivate:  true,
+		PeerIP:            "9.9.9.9",
+		PeerPort:          6881,
+		TorrentHash:       "a5b24a285c3533d80ce62181813640ac4a0e6ed7",
+		TorrentIdentifier: TorrentIdentifier("a5b24a285c3533d80ce62181813640ac4a0e6ed7"),
+		Module:            "banxunlei.btn-ip-denylist",
+		Rule:              "btn-ip-denylist",
+	})
+	if err != nil {
+		t.Fatalf("insert reportable ban #2: %v", err)
 	}
 	_, err = st.InsertBan(ctx, store.BanRecord{
 		BanAt:      time.Now().UnixMilli(),
 		ExpireAt:   time.Now().Add(time.Hour).UnixMilli(),
 		Reportable: false,
-		PeerIP:     "9.9.9.9",
-		Module:     "banxunlei.btn-ip-denylist",
-		Rule:       "btn-ip-denylist",
+		PeerIP:     "198.51.100.9",
+		Module:     "Manual",
+		Rule:       "manual",
 	})
 	if err != nil {
-		t.Fatalf("insert non-reportable ban: %v", err)
+		t.Fatalf("insert manual ban: %v", err)
 	}
 	if err := st.UpsertSwarmObservation(ctx, store.SwarmObservation{
 		TorrentIdentifier:  TorrentIdentifier("a5b24a285c3533d80ce62181813640ac4a0e6ed7"),
-		TorrentIsPrivate:   false,
+		TorrentIsPrivate:   true,
 		TorrentSize:        1048576,
 		Downloader:         "dl-test",
 		DownloaderProgress: 0.8,
@@ -211,13 +236,12 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 	}
 
 	c, err := NewClient(ctx, Options{
-		Enabled:     true,
-		ConfigURL:   srv.URL + "/ping/config",
-		AppID:       "test-app",
-		AppSecret:   "test-secret",
-		Submit:      true,
-		SubmitSwarm: true,
-		AppVersion:  "2.0.0-test",
+		Enabled:    true,
+		ConfigURL:  srv.URL + "/ping/config",
+		AppID:      "test-app",
+		AppSecret:  "test-secret",
+		Submit:     true,
+		AppVersion: "2.0.0-test",
 	}, st)
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
@@ -230,7 +254,7 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 		_, allowOK := c.MatchAllow("1.2.3.4")
 		_, denyOK := c.MatchDeny("9.9.9.42")
 		_, _, pidOK := c.MatchPeerIdentity("-BAD0123-", "Foo", "8.8.8.8", 6881)
-		if allowOK && denyOK && pidOK && submittedBans.Load() >= 1 && submittedSwarms.Load() >= 1 {
+		if allowOK && denyOK && pidOK && submittedBans.Load() >= 2 && submittedSwarms.Load() >= 1 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -260,8 +284,16 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 	if !gotGzip.Load() {
 		t.Fatalf("expected submit_bans to send gzip Content-Encoding")
 	}
-	if got := submittedBans.Load(); got != 1 {
-		t.Fatalf("expected exactly 1 reportable ban submitted (anti-pollution), got %d", got)
+	if got := submittedBans.Load(); got != 2 {
+		t.Fatalf("expected 2 reportable bans submitted (public + private, excluding Manual), got %d", got)
+	}
+	banMu.Lock()
+	gotMods := append([]string(nil), banModules...)
+	banMu.Unlock()
+	if len(gotMods) != 2 ||
+		gotMods[0] != "com.ghostchu.peerbanhelper.module.impl.rule.PeerIdBlacklist" ||
+		gotMods[1] != "com.ghostchu.peerbanhelper.module.impl.rule.BtnNetworkOnline" {
+		t.Fatalf("expected Java PBH module names in BTN payload, got %v", gotMods)
 	}
 	if !gotSwarmGzip.Load() {
 		t.Fatalf("expected submit_swarm to send gzip Content-Encoding")
@@ -282,7 +314,7 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 	if !rs.BTNEnabled || !rs.ConfigSuccess || !rs.SubmitBansEnabled || !rs.SubmitSwarmEnabled || !rs.Authenticated {
 		t.Fatalf("unexpected report status flags: %+v", rs)
 	}
-	if !rs.Bans.Active || rs.Bans.SessionSent != 1 || rs.Bans.SessionBatches != 1 || rs.Bans.SessionFailures != 0 || rs.Bans.PendingCount != 0 || rs.Bans.Cursor == 0 {
+	if !rs.Bans.Active || rs.Bans.SessionSent != 2 || rs.Bans.SessionBatches != 1 || rs.Bans.SessionFailures != 0 || rs.Bans.PendingCount != 0 || rs.Bans.Cursor == 0 {
 		t.Fatalf("unexpected bans channel status: %+v", rs.Bans)
 	}
 	if !rs.Swarm.Active || rs.Swarm.SessionSent != 1 || rs.Swarm.SessionBatches != 1 || rs.Swarm.SessionFailures != 0 || rs.Swarm.PendingCount != 0 {
@@ -292,7 +324,7 @@ func TestBTNClientSyncAndSubmitBans(t *testing.T) {
 		t.Fatalf("expected 2 in-memory report records, got total=%d len=%d", rs.TotalStored, len(rs.Records))
 	}
 	bansOnly := c.ReportStatus(ctx, "submit_bans")
-	if len(bansOnly.Records) != 1 || bansOnly.Records[0].Type != "submit_bans" || !bansOnly.Records[0].Success || len(bansOnly.Records[0].Items) != 1 || bansOnly.Records[0].Items[0].PeerIP != "203.0.113.10" {
+	if len(bansOnly.Records) != 1 || bansOnly.Records[0].Type != "submit_bans" || !bansOnly.Records[0].Success || len(bansOnly.Records[0].Items) != 2 || bansOnly.Records[0].Items[0].PeerIP != "203.0.113.10" || bansOnly.Records[0].Items[1].Module != "com.ghostchu.peerbanhelper.module.impl.rule.BtnNetworkOnline" {
 		t.Fatalf("unexpected submit_bans filtered records: %+v", bansOnly.Records)
 	}
 	swarmOnly := c.ReportStatus(ctx, "submit_swarm")
@@ -465,6 +497,25 @@ func TestReconfigureKeepsNewAbilitiesAlive(t *testing.T) {
 		case <-beats:
 		case <-time.After(3 * time.Second):
 			t.Fatalf("重新协商后心跳停止: %+v", c.Status())
+		}
+	}
+}
+
+func TestBTNModuleNameMapping(t *testing.T) {
+	cases := map[string]string{
+		"banxunlei.peer-id-blacklist":      "com.ghostchu.peerbanhelper.module.impl.rule.PeerIdBlacklist",
+		"banxunlei.client-name-blacklist":  "com.ghostchu.peerbanhelper.module.impl.rule.ClientNameBlacklist",
+		"banxunlei.builtin-script":         "com.ghostchu.peerbanhelper.module.impl.rule.ExpressionRule",
+		"banxunlei.progress-cheat-blocker": "com.ghostchu.peerbanhelper.module.impl.rule.ProgressCheatBlocker",
+		"banxunlei.btn-peer-identity":      "com.ghostchu.peerbanhelper.module.impl.rule.BtnNetworkOnline",
+		"banxunlei.btn-ip-denylist":        "com.ghostchu.peerbanhelper.module.impl.rule.BtnNetworkOnline",
+		"banxunlei.external-ip-list":       "com.ghostchu.peerbanhelper.module.impl.rule.IPBlackRuleList",
+		"banxunlei.auto-range-ban":         "com.ghostchu.peerbanhelper.module.impl.rule.AutoRangeBan",
+		"custom.module":                    "custom.module",
+	}
+	for in, want := range cases {
+		if got := btnModuleName(in); got != want {
+			t.Errorf("btnModuleName(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
