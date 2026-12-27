@@ -1,8 +1,8 @@
 package rules
 
 import (
-	"encoding/json"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -268,6 +268,12 @@ func TestAntiVampire(t *testing.T) {
 	if res := CheckAntiVampire(cfg, seeding, normal); res.Ban {
 		t.Fatalf("normal client should not be banned: %+v", res)
 	}
+
+	// Legacy peerID with unrelated client name containing "0019" must still be treated as legacy Xunlei
+	spoof := qbittorrent.Peer{PeerIdClient: "-XL0012-", Client: "Unknown 0019"}
+	if res := CheckAntiVampire(cfg, downloading, spoof); !res.Ban || res.Rule != "anti-vampire-xunlei" {
+		t.Fatalf("legacy peerID with non-xunlei client name containing 0019 should still ban while downloading: %+v", res)
+	}
 }
 
 func TestMultiDialingBlocker(t *testing.T) {
@@ -294,6 +300,27 @@ func TestMultiDialingBlocker(t *testing.T) {
 	later := now.Add(time.Duration(cfg.CacheLifespanS+60) * time.Second)
 	if res := md.Check("tor1", qbittorrent.Peer{IP: "203.0.113.99", UpSpeed: 100}, later); !res.Ban || res.Rule != "multi-dialing-hunting" {
 		t.Fatalf("keep-hunting should ban subsequent IP in hunted subnet: %+v", res)
+	}
+
+	// ForgetIP should clear unbanned IP and subnet hunting state
+	md.ForgetIP("203.0.113.99")
+	if res := md.Check("tor1", qbittorrent.Peer{IP: "203.0.113.99", UpSpeed: 100}, later.Add(time.Second)); res.Ban {
+		t.Fatalf("forgotten IP should not be immediately re-banned: %+v", res)
+	}
+
+	// When KeepHunting is disabled, triggering multi-dialing must not populate hunting state
+	cfgNoHunt := DefaultMultiDialingConfig()
+	cfgNoHunt.TolerateNumIPv4 = 1
+	cfgNoHunt.KeepHunting = false
+	md2 := NewMultiDialingBlocker(cfgNoHunt)
+	md2.Check("tor2", qbittorrent.Peer{IP: "198.51.100.1", UpSpeed: 100}, now)
+	if res := md2.Check("tor2", qbittorrent.Peer{IP: "198.51.100.2", UpSpeed: 100}, now); !res.Ban {
+		t.Fatalf("expected multi-dialing ban")
+	}
+	cfgNoHunt.KeepHunting = true
+	md2.UpdateConfig(cfgNoHunt)
+	if res := md2.Check("tor2", qbittorrent.Peer{IP: "198.51.100.3", UpSpeed: 100}, now.Add(time.Second)); res.Ban {
+		t.Fatalf("enabling KeepHunting after reload should not hunt stale subnets: %+v", res)
 	}
 }
 
@@ -334,6 +361,52 @@ func TestIdleConnectionDosProtection(t *testing.T) {
 	if res := ic.Check(seeding, p2, now.Add(20*time.Second)); res.Ban {
 		t.Fatalf("swept entry should have been reset and not ban immediately")
 	}
+
+	// Becoming exempt via ProtectMode must clear stale idle timer
+	pExempt := qbittorrent.Peer{IP: "198.51.100.4", Port: 6881, UpSpeed: 0, DlSpeed: 0, Flags: ""}
+	ic.Check(downloading, pExempt, now)
+	pExempt.Flags = "d"
+	ic.Check(downloading, pExempt, now.Add(5*time.Second))
+	pExempt.Flags = ""
+	if res := ic.Check(downloading, pExempt, now.Add(20*time.Second)); res.Ban {
+		t.Fatalf("stale idle timer should have been cleared while exempt: %+v", res)
+	}
+
+	// Counter reset on reconnect must restart idle tracking window
+	pReconn := qbittorrent.Peer{IP: "198.51.100.5", Port: 6881, UpSpeed: 10, Uploaded: 5000, Progress: 0.2}
+	ic.Check(seeding, pReconn, now)
+	pReconn.Uploaded = 0
+	if res := ic.Check(seeding, pReconn, now.Add(20*time.Second)); res.Ban {
+		t.Fatalf("reconnected peer with reset counters should restart idle timer: %+v", res)
+	}
+
+	// Mode 0 seeding: lowercase 'u' (we choked an interested peer) must be exempt,
+	// while uppercase 'U' (we unchoked it yet it stays idle) must still ban.
+	pChoked := qbittorrent.Peer{IP: "198.51.100.6", Port: 6881, Flags: "u", UpSpeed: 0, DlSpeed: 0, Progress: 0.2}
+	ic.Check(seeding, pChoked, now)
+	if res := ic.Check(seeding, pChoked, now.Add(20*time.Second)); res.Ban {
+		t.Fatalf("seeding peer choked by us (flag 'u') should be exempt in mode 0: %+v", res)
+	}
+	pUnchokedIdle := qbittorrent.Peer{IP: "198.51.100.7", Port: 6881, Flags: "U", UpSpeed: 0, DlSpeed: 0, Progress: 0.2}
+	ic.Check(seeding, pUnchokedIdle, now)
+	if res := ic.Check(seeding, pUnchokedIdle, now.Add(20*time.Second)); !res.Ban {
+		t.Fatalf("seeding peer unchoked by us (flag 'U') but idle should ban")
+	}
+
+	// MinStatusChangePercentage (default 0.001 = 0.1% on 0..1 scale):
+	// 0.0005 (0.05%) should NOT reset idle timer, while 0.002 (0.2%) SHOULD reset it.
+	pTinyProg := qbittorrent.Peer{IP: "198.51.100.8", Port: 6881, UpSpeed: 0, DlSpeed: 0, Progress: 0.2000}
+	ic.Check(seeding, pTinyProg, now)
+	pTinyProg.Progress = 0.2005
+	if res := ic.Check(seeding, pTinyProg, now.Add(20*time.Second)); !res.Ban {
+		t.Fatalf("0.05%% progress change (< 0.1%% threshold) should not reset idle timer")
+	}
+	pEnoughProg := qbittorrent.Peer{IP: "198.51.100.9", Port: 6881, UpSpeed: 0, DlSpeed: 0, Progress: 0.2000}
+	ic.Check(seeding, pEnoughProg, now)
+	pEnoughProg.Progress = 0.2020
+	if res := ic.Check(seeding, pEnoughProg, now.Add(20*time.Second)); res.Ban {
+		t.Fatalf("0.2%% progress change (>= 0.1%% threshold) should reset idle timer: %+v", res)
+	}
 }
 
 func TestAutoRangeBanConfigJSON(t *testing.T) {
@@ -351,6 +424,10 @@ func TestAutoRangeBanConfigJSON(t *testing.T) {
 	}
 	if !c3.Enabled || c3.IPv4Prefix != 24 || c3.IPv6Prefix != 56 || c3.BanDurationMs != 3600000 {
 		t.Fatalf("unexpected object config: %+v", c3)
+	}
+	c4 := DefaultAutoRangeBanConfig()
+	if err := json.Unmarshal([]byte(`null`), &c4); err != nil || !c4.Enabled {
+		t.Fatalf("null should preserve default config: %+v, err=%v", c4, err)
 	}
 }
 
@@ -380,13 +457,38 @@ func TestPCBFastTestAndAbnormalColdStart(t *testing.T) {
 		t.Fatalf("fast pcb test should only trigger once, got %+v", res2)
 	}
 
-	// 2. Abnormal cold start on 25 GiB torrent
+	// 2. Abnormal cold start on 25 GiB torrent: threshold is max(25GiB*0.0006, 1GiB) = 1GiB
 	torLarge := qbittorrent.TorrentsInfo{Hash: "cold1", TotalSize: 25 * 1024 * 1024 * 1024}
-	pCold := qbittorrent.Peer{IP: "198.51.100.51", UpSpeed: 1000, Uploaded: 20 * 1024 * 1024, Progress: 0.0001}
+	pSmallUpload := qbittorrent.Peer{IP: "198.51.100.51", UpSpeed: 1000, Uploaded: 20 * 1024 * 1024, Progress: 0.0001}
+	if r := pcb.Check(ctx, torLarge, pSmallUpload, now); r.Ban {
+		t.Fatalf("20 MiB upload on 25 GiB torrent must not trigger cold start: %+v", r)
+	}
+	if r := pcb.Check(ctx, torLarge, pSmallUpload, now.Add(15*time.Second)); r.Ban {
+		t.Fatalf("20 MiB upload on 25 GiB torrent must not trigger cold start after delay: %+v", r)
+	}
+
+	pCold := qbittorrent.Peer{IP: "2001:db8:cafe::1", UpSpeed: 1000, Uploaded: 1024 * 1024 * 1024, Progress: 0.0001}
 	if r := pcb.Check(ctx, torLarge, pCold, now); r.Ban {
 		t.Fatalf("cold start should wait for delay window first, got %+v", r)
 	}
 	if r := pcb.Check(ctx, torLarge, pCold, now.Add(11*time.Second)); !r.Ban || r.Rule != "pcb-abnormal-cold-start" || !r.Reportable {
-		t.Fatalf("cold start should ban after delay window, got %+v", r)
+		t.Fatalf("cold start should ban after delay window at >=1GiB, got %+v", r)
+	}
+
+	// Sibling IP in same /56 with small single-address upload must NOT trigger cold start via range upload
+	pSibling := qbittorrent.Peer{IP: "2001:db8:cafe::2", UpSpeed: 1000, Uploaded: 20 * 1024 * 1024, Progress: 0.0001}
+	if r := pcb.Check(ctx, torLarge, pSibling, now.Add(25*time.Second)); r.Ban {
+		t.Fatalf("sibling IP with only 20MiB single-address upload must not trigger cold start: %+v", r)
+	}
+
+	// 3. RewindMaximumDifference == 0 disables rewind detection (aligned with Java PBH <= 0)
+	cfgNoRewind := DefaultPCBConfig()
+	cfgNoRewind.RewindMaximumDifference = 0
+	cfgNoRewind.FastPcbTestPercentage = 0
+	pcbNoRewind := NewProgressCheatBlocker(cfgNoRewind, st)
+	torRewind := qbittorrent.TorrentsInfo{Hash: "norewind", TotalSize: 100_000_000}
+	pcbNoRewind.Check(ctx, torRewind, qbittorrent.Peer{IP: "198.51.100.60", UpSpeed: 1000, Uploaded: 15_000_000, Progress: 0.5}, now)
+	if r := pcbNoRewind.Check(ctx, torRewind, qbittorrent.Peer{IP: "198.51.100.60", UpSpeed: 1000, Uploaded: 16_000_000, Progress: 0.1}, now.Add(2*time.Second)); r.Ban {
+		t.Fatalf("rewind check should be disabled when RewindMaximumDifference <= 0: %+v", r)
 	}
 }

@@ -212,9 +212,11 @@ func (e *Engine) CleanupBanHistory(ctx context.Context, retentionDays int, btnSu
 func (e *Engine) UnbanIP(ctx context.Context, q *qbittorrent.Qbit, ip string) error {
 	e.syncMu.Lock()
 	defer e.syncMu.Unlock()
-	if _, err := e.store.MarkUnbannedByIP(ctx, strings.TrimSpace(ip)); err != nil {
+	trimmed := strings.TrimSpace(ip)
+	if _, err := e.store.MarkUnbannedByIP(ctx, trimmed); err != nil {
 		return err
 	}
+	e.multiDial.ForgetIP(trimmed)
 	_, err := e.syncBans(ctx, q, nil)
 	return err
 }
@@ -678,7 +680,7 @@ func (e *Engine) evaluatePeer(
 		}, true
 	}
 
-	// 6. BTN rule_peer_identity (aligned with Java PBH / Sparkle3: server handles downstream filtering)
+	// 8. BTN rule_peer_identity (aligned with Java PBH / Sparkle3: server handles downstream filtering)
 	if btnClient != nil {
 		if ruleName, desc, ok := btnClient.MatchPeerIdentity(p.PeerIdClient, p.Client, p.IP, p.Port); ok {
 			return banDecision{
@@ -691,7 +693,7 @@ func (e *Engine) evaluatePeer(
 		}
 	}
 
-	// 7. IP-based rules (skipped if matched BTN permissive list)
+	// 9. IP-based rules (skipped if matched BTN permissive list)
 	if !permissive {
 		if btnClient != nil {
 			if comment, ok := btnClient.MatchDeny(p.IP); ok {
@@ -742,8 +744,6 @@ func (e *Engine) evaluatePeer(
 
 	return banDecision{}, false
 }
-
-
 
 // isAcceptableSwarmPeer mirrors Sparkle3's PingSwarmController.isAcceptableSwarm check.
 func isAcceptableSwarmPeer(p qbittorrent.Peer) bool {

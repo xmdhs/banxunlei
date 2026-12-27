@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/netip"
 	"strings"
@@ -38,6 +39,9 @@ func (c *AutoRangeBanConfig) FillDefaults() {
 }
 
 func (c *AutoRangeBanConfig) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
 	var b bool
 	if err := json.Unmarshal(data, &b); err == nil {
 		*c = DefaultAutoRangeBanConfig()

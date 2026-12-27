@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/netip"
 	"sync"
 	"time"
@@ -303,28 +304,33 @@ func (pcb *ProgressCheatBlocker) Check(ctx context.Context, torrent qbittorrent.
 
 	delayPending := false
 
-	// 2. Abnormal cold-start check (large torrents where peer uploads heavily yet stays near 0% progress)
-	if cfg.BlockAbnormalColdStart && torrentSize >= cfg.AbnormalColdStartTorrentSizeLimit {
-		if (computedProgress >= cfg.AbnormalColdStartDetectionProgress || computedUploaded >= cfg.AbnormalColdStartDetectionSize) &&
-			clientProgress < cfg.AbnormalColdStartMinimumProgress {
+	// 2. Abnormal cold-start check (aligned with Java PBH: threshold is max(ceil(size*progress), detectionSize)
+	// and checks single-address uploaded bytes rather than shared range bytes).
+	if cfg.BlockAbnormalColdStart && torrentSize >= cfg.AbnormalColdStartTorrentSizeLimit && computedProgress > clientProgress {
+		calcDetectionSize := int64(math.Ceil(float64(torrentSize) * cfg.AbnormalColdStartDetectionProgress))
+		actualDetectionSize := max(calcDetectionSize, cfg.AbnormalColdStartDetectionSize)
+		addressUploaded := max(peer.Uploaded, addrState.TrackingUploaded)
+		if addressUploaded >= actualDetectionSize && clientProgress < cfg.AbnormalColdStartMinimumProgress {
 			delayPending = true
 			if checkDelayWindow() {
 				sd["reason"] = "abnormal_cold_start"
+				sd["actualDetectionSize"] = actualDetectionSize
+				sd["coldStartAddressUploaded"] = addressUploaded
 				return PCBResult{
 					Ban:            true,
 					Reportable:     true,
 					BanDurationMs:  cfg.BanDurationMs,
 					Rule:           "pcb-abnormal-cold-start",
-					Description:    fmt.Sprintf("Abnormal cold start: uploaded=%d (%.4f%%) on %dB torrent with reported progress %.4f%%", computedUploaded, computedProgress*100, torrentSize, clientProgress*100),
+					Description:    fmt.Sprintf("Abnormal cold start: uploaded=%d (%.4f%%, threshold=%dB) on %dB torrent with reported progress %.4f%%", addressUploaded, float64(addressUploaded)/float64(torrentSize)*100, actualDetectionSize, torrentSize, clientProgress*100),
 					StructuredData: mustJSON(sd),
 				}
 			}
 		}
 	}
 
-	// 3. Progress rewind check (aligned with Java PBH: skip when computedProgress <= clientProgress;
+	// 3. Progress rewind check (aligned with Java PBH: disabled when <= 0; skip when computedProgress <= clientProgress;
 	// 0% reported progress uses delay window to avoid reconnect false positives)
-	if cfg.RewindMaximumDifference >= 0 && computedProgress > clientProgress {
+	if cfg.RewindMaximumDifference > 0 && computedProgress > clientProgress {
 		lastProg := max(addrState.LastReportProgress, rangeState.LastReportProgress)
 		if lastProg > 0 && clientProgress < lastProg {
 			rewind := lastProg - clientProgress

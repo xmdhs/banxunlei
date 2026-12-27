@@ -329,13 +329,13 @@ func TestAllAutomaticRuleModulesReportableAndNonBTFiltered(t *testing.T) {
 	f := &fakeQB{
 		private: &pub,
 		peers: map[string]qbittorrent.Peer{
-			"198.51.100.10:6881":  {IP: "198.51.100.10", Port: 6881, Client: "Normal", Uploaded: 100},
-			"198.51.100.11:6881":  {IP: "198.51.100.11", Port: 6881, PeerIdClient: "-BAD0123-", Client: "Foo", Uploaded: 100},
-			"198.51.100.20:6881":  {IP: "198.51.100.20", Port: 6881, Client: "Normal", Uploaded: 100},
-			"203.0.113.2:6881":    {IP: "203.0.113.2", Port: 6881, Client: "Normal", Uploaded: 100},
-			"http-webseed:80":     {IP: "198.51.100.10", Port: 80, Connection: "HTTPS", Client: "WebSeed", Uploaded: 100},
-			"example.onion:6881":  {IP: "198.51.100.99", Port: 6881, Client: "Tor", Uploaded: 100},
-			"example.i2p:6881":    {IP: "198.51.100.98", Port: 6881, Client: "I2P", Uploaded: 100},
+			"198.51.100.10:6881": {IP: "198.51.100.10", Port: 6881, Client: "Normal", Uploaded: 100},
+			"198.51.100.11:6881": {IP: "198.51.100.11", Port: 6881, PeerIdClient: "-BAD0123-", Client: "Foo", Uploaded: 100},
+			"198.51.100.20:6881": {IP: "198.51.100.20", Port: 6881, Client: "Normal", Uploaded: 100},
+			"203.0.113.2:6881":   {IP: "203.0.113.2", Port: 6881, Client: "Normal", Uploaded: 100},
+			"http-webseed:80":    {IP: "198.51.100.10", Port: 80, Connection: "HTTPS", Client: "WebSeed", Uploaded: 100},
+			"example.onion:6881": {IP: "198.51.100.99", Port: 6881, Client: "Tor", Uploaded: 100},
+			"example.i2p:6881":   {IP: "198.51.100.98", Port: 6881, Client: "I2P", Uploaded: 100},
 		},
 	}
 	q := f.connect(t)
@@ -463,5 +463,52 @@ func TestAlreadyBannedPeerNotDuplicatedAndTriggersResync(t *testing.T) {
 	}
 	if totalBans != 1 {
 		t.Fatalf("expected exactly 1 ban record without duplicates, got %d", totalBans)
+	}
+}
+
+func TestFastPCBTestDoesNotTriggerAutoRangeBan(t *testing.T) {
+	ctx := t.Context()
+	st := testStore(t)
+	pcbCfg := rules.DefaultPCBConfig()
+	pcbCfg.FastPcbTestPercentage = 0.1
+	pcbCfg.FastPcbTestBlockDurationMs = 60_000
+
+	f := &fakeQB{
+		peers: map[string]qbittorrent.Peer{
+			"192.0.2.1:6881": {IP: "192.0.2.1", Port: 6881, Client: "qBittorrent/4.6.5", UpSpeed: 1000, Uploaded: 15_000_000, Progress: 0.5},
+		},
+	}
+	q := f.connect(t)
+	e, err := New(ctx, st, nil, Options{
+		AutoRangeBan: rules.DefaultAutoRangeBanConfig(),
+		PCB:          pcbCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Scan #1: 192.0.2.1 hits pcb-fast-test (unreportable disconnect probe)
+	if err := e.Scan(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 1, "192.0.2.1")
+
+	// Scan #2: neighbor 192.0.2.2 in the same /30 must NOT be banned by AutoRangeBan
+	f.mu.Lock()
+	f.peers = map[string]qbittorrent.Peer{
+		"192.0.2.2:6881": {IP: "192.0.2.2", Port: 6881, Client: "qBittorrent/4.6.5", UpSpeed: 1000, Uploaded: 1_000_000, Progress: 0.5},
+	}
+	f.mu.Unlock()
+	if err := e.Scan(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 1, "192.0.2.1")
+
+	reportable, err := st.ReportableBans(ctx, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reportable) != 0 {
+		t.Fatalf("expected 0 reportable bans from fast PCB test, got %+v", reportable)
 	}
 }

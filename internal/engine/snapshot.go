@@ -125,6 +125,7 @@ func (e *Engine) UnbanAll(ctx context.Context, q *qbittorrent.Qbit) (int64, erro
 	if err != nil {
 		return 0, err
 	}
+	e.multiDial.Clear()
 	if _, err := e.syncBans(ctx, q, nil); err != nil {
 		return n, err
 	}

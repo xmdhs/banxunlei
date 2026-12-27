@@ -92,7 +92,52 @@ func NewMultiDialingBlocker(cfg MultiDialingConfig) *MultiDialingBlocker {
 func (m *MultiDialingBlocker) UpdateConfig(cfg MultiDialingConfig) {
 	cfg.FillDefaults()
 	m.mu.Lock()
+	changed := m.cfg != cfg
 	m.cfg = cfg
+	if !cfg.Enabled || changed {
+		clear(m.cache)
+		clear(m.hunting)
+	}
+	m.mu.Unlock()
+}
+
+// ForgetIP removes a manually unbanned IP from cached subnet counts and clears
+// any hunting state for its subnet so it is not immediately re-banned on the next scan.
+func (m *MultiDialingBlocker) ForgetIP(ip string) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return
+	}
+	addr = addr.Unmap()
+	ipStr := addr.String()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	maskLen := m.cfg.SubnetMaskV4
+	if addr.Is6() {
+		maskLen = m.cfg.SubnetMaskV6
+	}
+	subnetSuffix := "@" + netip.PrefixFrom(addr, maskLen).Masked().String()
+
+	for key, ips := range m.cache {
+		delete(ips, ipStr)
+		if len(ips) == 0 {
+			delete(m.cache, key)
+		}
+	}
+	for key := range m.hunting {
+		if strings.HasSuffix(key, subnetSuffix) {
+			delete(m.hunting, key)
+		}
+	}
+}
+
+// Clear resets all multi-dialing cache and hunting entries.
+func (m *MultiDialingBlocker) Clear() {
+	m.mu.Lock()
+	clear(m.cache)
+	clear(m.hunting)
 	m.mu.Unlock()
 }
 
@@ -135,6 +180,25 @@ func (m *MultiDialingBlocker) Check(torrentID string, peer qbittorrent.Peer, now
 	ipStr := addr.String()
 	ips[ipStr] = nowMs
 
+	if len(ips) > tolerate {
+		if cfg.KeepHunting {
+			m.hunting[key] = nowMs
+		}
+		return MultiDialingResult{
+			Ban:           true,
+			BanDurationMs: cfg.BanDurationMs,
+			Rule:          "multi-dialing",
+			Description:   fmt.Sprintf("Multi-dialing detected on subnet %s (%d IPs > %d)", subnet, len(ips), tolerate),
+			StructuredData: mustJSON(map[string]any{
+				"subnet":       subnet,
+				"peerCount":    len(ips),
+				"tolerateNum":  tolerate,
+				"keepHunting":  false,
+				"torrentIdent": torrentID,
+			}),
+		}
+	}
+
 	if cfg.KeepHunting {
 		if lastHunt, ok := m.hunting[key]; ok {
 			if nowMs-lastHunt <= cfg.KeepHuntingTime*1000 {
@@ -154,23 +218,6 @@ func (m *MultiDialingBlocker) Check(torrentID string, peer qbittorrent.Peer, now
 				}
 			}
 			delete(m.hunting, key)
-		}
-	}
-
-	if len(ips) > tolerate {
-		m.hunting[key] = nowMs
-		return MultiDialingResult{
-			Ban:           true,
-			BanDurationMs: cfg.BanDurationMs,
-			Rule:          "multi-dialing",
-			Description:   fmt.Sprintf("Multi-dialing detected on subnet %s (%d IPs > %d)", subnet, len(ips), tolerate),
-			StructuredData: mustJSON(map[string]any{
-				"subnet":       subnet,
-				"peerCount":    len(ips),
-				"tolerateNum":  tolerate,
-				"keepHunting":  false,
-				"torrentIdent": torrentID,
-			}),
 		}
 	}
 

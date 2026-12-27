@@ -114,21 +114,31 @@ func (ic *IdleConnectionProtector) Check(torrent qbittorrent.TorrentsInfo, peer 
 		return IdleConnectionResult{}
 	}
 
+	key := IdleEntryKey(torrent.Hash, peer)
 	seeding := torrent.IsSeeding()
 	switch cfg.ProtectMode {
 	case IdleProtectAlwaysSeeding:
 		if !seeding {
+			delete(ic.entries, key)
 			return IdleConnectionResult{}
 		}
 	case IdleProtectByFlags:
-		if !seeding && strings.ContainsAny(peer.Flags, "dDuU") {
+		if seeding {
+			// Lowercase 'u' means the peer is interested in downloading from us,
+			// but our client is choking it (e.g. upload slots full / queued).
+			// Uppercase 'U' (unchoked) or no interest flags are still monitored.
+			if strings.ContainsRune(peer.Flags, 'u') {
+				delete(ic.entries, key)
+				return IdleConnectionResult{}
+			}
+		} else if strings.ContainsAny(peer.Flags, "dDuU") {
+			delete(ic.entries, key)
 			return IdleConnectionResult{}
 		}
 	case IdleProtectAlwaysSeedingDownloading:
 		// protect both seeding and downloading
 	}
 
-	key := IdleEntryKey(torrent.Hash, peer)
 	if peer.UpSpeed > cfg.IdleSpeedThreshold || peer.DlSpeed > cfg.IdleSpeedThreshold {
 		delete(ic.entries, key)
 		return IdleConnectionResult{}
@@ -146,14 +156,24 @@ func (ic *IdleConnectionProtector) Check(torrent qbittorrent.TorrentsInfo, peer 
 		return IdleConnectionResult{}
 	}
 
+	// If peer reconnected on the same IP:port and counters reset, start a fresh tracking window.
+	if peer.Uploaded < entry.startUploaded || peer.Downloaded < entry.startDownloaded {
+		entry.startMs = nowMs
+		entry.startUploaded = peer.Uploaded
+		entry.startDownloaded = peer.Downloaded
+		entry.startProgress = peer.Progress
+		entry.notHitCounter = 0
+		return IdleConnectionResult{}
+	}
+
 	entry.notHitCounter = 0
 	elapsedMs := nowMs - entry.startMs
 	if elapsedMs < 0 {
 		elapsedMs = 0
 	}
 
-	deltaUp := max(int64(0), peer.Uploaded-entry.startUploaded)
-	deltaDl := max(int64(0), peer.Downloaded-entry.startDownloaded)
+	deltaUp := peer.Uploaded - entry.startUploaded
+	deltaDl := peer.Downloaded - entry.startDownloaded
 	avgUp := (deltaUp * 1000) / (elapsedMs + 1)
 	avgDl := (deltaDl * 1000) / (elapsedMs + 1)
 
@@ -163,7 +183,7 @@ func (ic *IdleConnectionProtector) Check(torrent qbittorrent.TorrentsInfo, peer 
 	}
 
 	if cfg.ResetOnStatusChange {
-		pctChange := math.Abs(peer.Progress*100 - entry.startProgress*100)
+		pctChange := math.Abs(peer.Progress - entry.startProgress)
 		if pctChange >= cfg.MinStatusChangePercentage {
 			delete(ic.entries, key)
 			return IdleConnectionResult{}

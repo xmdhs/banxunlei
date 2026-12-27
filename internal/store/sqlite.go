@@ -297,7 +297,7 @@ type ActiveBan struct {
 
 func (s *Store) ActiveBans(ctx context.Context, nowMs int64) ([]ActiveBan, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT peer_ip, MAX(peer_port), MAX(expire_at),
-        MAX(CASE WHEN module != 'banxunlei.auto-range-ban' THEN expire_at ELSE 0 END)
+        MAX(CASE WHEN module != 'banxunlei.auto-range-ban' AND rule != 'pcb-fast-test' THEN expire_at ELSE 0 END)
         FROM ban_history WHERE unbanned=0 AND expire_at>? GROUP BY peer_ip ORDER BY peer_ip`, nowMs)
 	if err != nil {
 		return nil, err

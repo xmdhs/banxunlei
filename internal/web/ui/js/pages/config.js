@@ -228,7 +228,13 @@ export class BxlConfig extends LightElement {
         BanDurationMs: Math.round((Number(f.PCBBanHours) || 720) * 3600000),
         MinimumSize: Number(f.PCBMinSize) || 0,
         MaximumDifference: Number(f.PCBMaxDiff) || 0.1,
-        RewindMaximumDifference: Number(f.PCBRewind) || 0.07,
+        RewindMaximumDifference:
+          f.PCBRewind === "" ||
+          f.PCBRewind === null ||
+          f.PCBRewind === undefined ||
+          Number.isNaN(Number(f.PCBRewind))
+            ? 0.07
+            : Number(f.PCBRewind),
         ExcessiveThreshold: Number(f.PCBExcessTh) || 1.5,
       }),
     });
@@ -490,7 +496,7 @@ export class BxlConfig extends LightElement {
                       @change=${(e) =>
                         this._setField("AntiVampireXunlei", e.target.checked)}
                     />
-                    迅雷预设（0019/0020+ 仅做种封禁）
+                    迅雷预设（0019/0020 仅做种封禁）
                   </label>
                   <label class="checkbox">
                     <input
