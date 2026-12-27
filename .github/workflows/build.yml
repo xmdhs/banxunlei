@@ -18,7 +18,7 @@ jobs:
     name: Build (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -58,13 +58,55 @@ jobs:
             -o "banxunlei-linux-${{ matrix.arch }}" .
           ldd "banxunlei-linux-${{ matrix.arch }}" | grep -i sqlite
 
-      - name: Upload to GitHub Release
+      - name: Upload build artifact
         if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: banxunlei-linux-${{ matrix.arch }}
+          path: banxunlei-linux-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: banxunlei-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create draft release, upload assets, and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.inputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --generate-notes || true
+          set -euo pipefail
+          ls -lh dist/
+
+          if IS_DRAFT=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null); then
+            if [ "$IS_DRAFT" = "true" ]; then
+              gh release upload "$TAG" dist/* --clobber
+              gh release edit "$TAG" --draft=false
+            else
+              if ! gh release upload "$TAG" dist/* --clobber; then
+                echo "::error::无法向已发布的 Release ($TAG) 上传附件（仓库已开启 Immutable Releases，已发布的 Release 不可修改；请改用新的版本号 tag 发布）。"
+                exit 1
+              fi
+            fi
+          else
+            gh release create "$TAG" dist/* \
+              --draft \
+              --title "$TAG" \
+              --target "$TARGET_SHA" \
+              --generate-notes
+            gh release edit "$TAG" --draft=false
           fi
-          gh release upload "$TAG" "banxunlei-linux-${{ matrix.arch }}" --clobber
