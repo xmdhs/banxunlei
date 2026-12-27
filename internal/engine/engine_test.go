@@ -210,7 +210,7 @@ func TestRangeDoesNotRenew(t *testing.T) {
 	}
 	f := &fakeQB{peer: qbittorrent.Peer{IP: "192.0.2.2"}}
 	q := f.connect(t)
-	e, err := New(ctx, st, nil, Options{AutoRangeBan: true})
+	e, err := New(ctx, st, nil, Options{AutoRangeBan: rules.DefaultAutoRangeBanConfig()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestAllAutomaticRuleModulesReportableAndNonBTFiltered(t *testing.T) {
 	defer extSrv.Close()
 
 	e, err := New(ctx, st, client, Options{
-		AutoRangeBan:       true,
+		AutoRangeBan:       rules.DefaultAutoRangeBanConfig(),
 		ExternalBanListURL: extSrv.URL,
 		PCB:                rules.DefaultPCBConfig(),
 	})

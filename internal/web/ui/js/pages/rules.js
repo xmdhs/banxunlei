@@ -3,6 +3,15 @@ import { LightElement } from "../base.js";
 import { api } from "../api.js";
 import { fmtBytes } from "../format.js";
 
+function fmtDurationMs(ms) {
+  const n = Number(ms) || 0;
+  if (n <= 0) return "默认";
+  if (n >= 86400000 && n % 86400000 === 0) return `${n / 86400000} 天`;
+  if (n >= 3600000 && n % 3600000 === 0) return `${n / 3600000} 小时`;
+  if (n >= 60000) return `${Math.round(n / 60000)} 分钟`;
+  return `${Math.round(n / 1000)} 秒`;
+}
+
 export class BxlRules extends LightElement {
   static properties = {
     refreshTick: { type: Number },
@@ -45,6 +54,10 @@ export class BxlRules extends LightElement {
     const customClient = r.custom_client_name_rules || [];
     const scripts = r.builtin_scripts || [];
     const pcb = r.pcb || {};
+    const ar = r.auto_range_ban_config || { Enabled: !!r.auto_range_ban, IPv4Prefix: 30, IPv6Prefix: 48 };
+    const av = r.anti_vampire || {};
+    const md = r.multi_dialing || {};
+    const idle = r.idle_connection || {};
 
     return html`
       ${this.error ? html`<div class="card err-text">加载失败: ${this.error}</div>` : nothing}
@@ -64,7 +77,8 @@ export class BxlRules extends LightElement {
         </div>
         <div class="kpi-card">
           <div class="kpi-label">连坐封禁 (AutoRange)</div>
-          <div class="kpi-value">${r.auto_range_ban ? "已开启" : "已关闭"}</div>
+          <div class="kpi-value">${ar.Enabled ? "已开启" : "已关闭"}</div>
+          <div class="kpi-sub">/${ar.IPv4Prefix || 30} · /${ar.IPv6Prefix || 48}</div>
         </div>
         <div
           class="kpi-card clickable"
@@ -97,16 +111,13 @@ export class BxlRules extends LightElement {
           </div>
           <div class="kv-list">
             <div>
-              <span class="k">最小检测体积</span>
-              <span class="v">${fmtBytes(pcb.MinimumSize)}</span>
+              <span class="k">封禁时长 / 最小检测体积</span>
+              <span class="v">${fmtDurationMs(pcb.BanDurationMs)} · ${fmtBytes(pcb.MinimumSize)}</span>
             </div>
             <div>
-              <span class="k">最大进度差</span>
-              <span class="v">${((pcb.MaximumDifference || 0) * 100).toFixed(1)}%</span>
-            </div>
-            <div>
-              <span class="k">进度回退阈值</span>
+              <span class="k">最大进度差 / 进度回退阈值</span>
               <span class="v">
+                ${((pcb.MaximumDifference || 0) * 100).toFixed(1)}% /
                 ${((pcb.RewindMaximumDifference || 0) * 100).toFixed(1)}%
               </span>
             </div>
@@ -115,6 +126,15 @@ export class BxlRules extends LightElement {
               <span class="v">
                 ${pcb.BlockExcessiveClients
                   ? `开启 (${pcb.ExcessiveThreshold}x)`
+                  : "关闭"}
+              </span>
+            </div>
+            <div>
+              <span class="k">大种异常冷启动 / 快速断连测试</span>
+              <span class="v">
+                ${pcb.BlockAbnormalColdStart ? "开启" : "关闭"} /
+                ${pcb.FastPcbTestPercentage > 0
+                  ? `${(pcb.FastPcbTestPercentage * 100).toFixed(0)}%`
                   : "关闭"}
               </span>
             </div>
@@ -136,37 +156,81 @@ export class BxlRules extends LightElement {
 
         <div class="card">
           <div class="card-head">
-            <h3>内置脚本 &amp; 外部/BTN 规则统计</h3>
-            <button
-              type="button"
-              class="btn secondary sm"
-              @click=${() => this.emit("navigate", { tab: "btn-rules", cat: "deny" })}
-            >
-              查看 BTN 云端明细
-            </button>
-          </div>
-          <div class="rule-list" style="margin-bottom:12px;">
-            ${scripts.length > 0
-              ? scripts.map((s) => html`<span class="rule-chip">${s}</span>`)
-              : html`<span class="muted">已关闭内置脚本规则</span>`}
+            <h3>反吸血 / 多拨 / 空闲连接防护</h3>
           </div>
           <div class="kv-list">
             <div>
-              <span class="k">外部 IP 列表 URL</span>
-              <span class="v">${r.external_ban_list_url || "未配置"}</span>
+              <span class="k">AntiVampire（迅雷预设）</span>
+              <span class="v">
+                ${av.Enabled
+                  ? `已启用 (${av.XunleiPreset ? "迅雷预设开" : "预设关"} · ${fmtDurationMs(av.BanDurationMs)})`
+                  : "已关闭"}
+              </span>
             </div>
             <div>
-              <span class="k">外部 IP 规则数</span>
-              <span class="v">${r.external_rule_count || 0}</span>
+              <span class="k">MultiDialingBlocker（多拨）</span>
+              <span class="v">
+                ${md.Enabled
+                  ? `已启用 (v4/${md.SubnetMaskV4 || 24}≤${md.TolerateNumIPv4 || 2} · v6/${md.SubnetMaskV6 || 56}≤${md.TolerateNumIPv6 || 5} · ${fmtDurationMs(md.BanDurationMs)})`
+                  : "已关闭"}
+              </span>
             </div>
             <div>
-              <span class="k">BTN 状态</span>
-              <span class="v">${r.btn_enabled ? "已启用" : "未启用"}</span>
+              <span class="k">多拨持续追猎 (KeepHunting)</span>
+              <span class="v">${md.KeepHunting ? "已启用" : "已关闭"}</span>
             </div>
             <div>
-              <span class="k">BTN 宽容白名单 IP</span>
-              <span class="v">${r.btn_permissive_count || 0}</span>
+              <span class="k">IdleConnectionDosProtection</span>
+              <span class="v">
+                ${idle.Enabled
+                  ? `已启用 (模式 ${idle.ProtectMode ?? 0} · >${Math.round((idle.MaxAllowedIdleTimeMs || 0) / 1000)}s · ≤${idle.IdleSpeedThreshold ?? 64}B/s · ${fmtDurationMs(idle.BanDurationMs)})`
+                  : "已关闭"}
+              </span>
             </div>
+            <div>
+              <span class="k">AutoRangeBan（连坐封禁）</span>
+              <span class="v">
+                ${ar.Enabled
+                  ? `已启用 (/${ar.IPv4Prefix || 30} · /${ar.IPv6Prefix || 48} · ${fmtDurationMs(ar.BanDurationMs)})`
+                  : "已关闭"}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>内置脚本 &amp; 外部/BTN 规则统计</h3>
+          <button
+            type="button"
+            class="btn secondary sm"
+            @click=${() => this.emit("navigate", { tab: "btn-rules", cat: "deny" })}
+          >
+            查看 BTN 云端明细
+          </button>
+        </div>
+        <div class="rule-list" style="margin-bottom:12px;">
+          ${scripts.length > 0
+            ? scripts.map((s) => html`<span class="rule-chip">${s}</span>`)
+            : html`<span class="muted">已关闭内置脚本规则</span>`}
+        </div>
+        <div class="kv-list">
+          <div>
+            <span class="k">外部 IP 列表 URL</span>
+            <span class="v">${r.external_ban_list_url || "未配置"}</span>
+          </div>
+          <div>
+            <span class="k">外部 IP 规则数</span>
+            <span class="v">${r.external_rule_count || 0}</span>
+          </div>
+          <div>
+            <span class="k">BTN 状态</span>
+            <span class="v">${r.btn_enabled ? "已启用" : "未启用"}</span>
+          </div>
+          <div>
+            <span class="k">BTN 宽容白名单 IP</span>
+            <span class="v">${r.btn_permissive_count || 0}</span>
           </div>
         </div>
       </div>

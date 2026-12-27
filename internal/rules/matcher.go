@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -26,7 +27,8 @@ type rawRule struct {
 }
 
 // StringRule implements PeerBanHelper's JSON rule format
-// (STARTS_WITH, ENDS_WITH, CONTAINS, EQUALS, LENGTH, REGEX + if/hit/miss).
+// (STARTS_WITH, ENDS_WITH, CONTAINS, EQUALS, LENGTH, REGEX + if/hit/miss)
+// as well as the shorthand syntax METHOD:content (e.g. STARTS_WITH:-XL).
 type StringRule struct {
 	Raw     string
 	Method  string
@@ -44,6 +46,9 @@ func ParseStringRule(raw string) (*StringRule, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, fmt.Errorf("empty rule")
+	}
+	if !strings.HasPrefix(raw, "{") {
+		return parseShorthandRule(raw)
 	}
 	var rr rawRule
 	if err := json.Unmarshal([]byte(raw), &rr); err != nil {
@@ -85,6 +90,85 @@ func ParseStringRule(raw string) (*StringRule, error) {
 		}
 	}
 	return r, nil
+}
+
+func parseShorthandRule(raw string) (*StringRule, error) {
+	idx := strings.IndexByte(raw, ':')
+	if idx <= 0 {
+		return nil, fmt.Errorf("invalid rule %q: expected JSON or METHOD:content (e.g. STARTS_WITH:-XL)", raw)
+	}
+	method := strings.ToUpper(strings.TrimSpace(raw[:idx]))
+	content := raw[idx+1:]
+	switch method {
+	case "STARTS_WITH", "ENDS_WITH", "CONTAINS", "EQUALS":
+		if content == "" {
+			return nil, fmt.Errorf("empty content for %s rule %q", method, raw)
+		}
+		return &StringRule{
+			Raw:     raw,
+			Method:  method,
+			Content: content,
+			Hit:     ActionBan,
+			Miss:    ActionNoAction,
+		}, nil
+	case "REGEX":
+		if content == "" {
+			return nil, fmt.Errorf("empty content for REGEX rule %q", raw)
+		}
+		re, err := regexp.Compile(content)
+		if err != nil {
+			return nil, fmt.Errorf("compile regex %q: %w", content, err)
+		}
+		return &StringRule{
+			Raw:     raw,
+			Method:  method,
+			Content: content,
+			Regex:   re,
+			Hit:     ActionBan,
+			Miss:    ActionNoAction,
+		}, nil
+	case "LENGTH":
+		content = strings.TrimSpace(content)
+		if content == "" {
+			return nil, fmt.Errorf("empty content for LENGTH rule %q", raw)
+		}
+		r := &StringRule{
+			Raw:     raw,
+			Method:  method,
+			Content: content,
+			Hit:     ActionBan,
+			Miss:    ActionNoAction,
+		}
+		if parts := strings.SplitN(content, "-", 2); len(parts) == 2 {
+			if s := strings.TrimSpace(parts[0]); s != "" {
+				v, err := strconv.Atoi(s)
+				if err != nil {
+					return nil, fmt.Errorf("invalid LENGTH min in %q: %w", raw, err)
+				}
+				r.Min = &v
+			}
+			if s := strings.TrimSpace(parts[1]); s != "" {
+				v, err := strconv.Atoi(s)
+				if err != nil {
+					return nil, fmt.Errorf("invalid LENGTH max in %q: %w", raw, err)
+				}
+				r.Max = &v
+			}
+			if r.Min == nil && r.Max == nil {
+				return nil, fmt.Errorf("invalid LENGTH range in %q", raw)
+			}
+		} else {
+			v, err := strconv.Atoi(content)
+			if err != nil {
+				return nil, fmt.Errorf("invalid LENGTH value in %q: %w", raw, err)
+			}
+			r.Min = &v
+			r.Max = &v
+		}
+		return r, nil
+	default:
+		return nil, fmt.Errorf("unsupported rule method %q in %q (supported: STARTS_WITH, ENDS_WITH, CONTAINS, EQUALS, REGEX, LENGTH)", method, raw)
+	}
 }
 
 func ParseStringRules(raws []string) []*StringRule {

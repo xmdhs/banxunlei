@@ -14,35 +14,54 @@ import (
 
 // PCBConfig mirrors PeerBanHelper's progress-cheat-blocker defaults.
 type PCBConfig struct {
-	Enabled                 bool    `json:"Enabled"`
-	MinimumSize             int64   `json:"MinimumSize"`
-	MaximumDifference       float64 `json:"MaximumDifference"`
-	RewindMaximumDifference float64 `json:"RewindMaximumDifference"`
-	BlockExcessiveClients   bool    `json:"BlockExcessiveClients"`
-	ExcessiveThreshold      float64 `json:"ExcessiveThreshold"`
-	IPv4PrefixLength        int     `json:"IPv4PrefixLength"`
-	IPv6PrefixLength        int     `json:"IPv6PrefixLength"`
-	MaxWaitDurationMs       int64   `json:"MaxWaitDurationMs"`
-	PersistDurationMs       int64   `json:"PersistDurationMs"`
+	Enabled                            bool    `json:"Enabled"`
+	BanDurationMs                      int64   `json:"BanDurationMs"`
+	MinimumSize                        int64   `json:"MinimumSize"`
+	MaximumDifference                  float64 `json:"MaximumDifference"`
+	RewindMaximumDifference            float64 `json:"RewindMaximumDifference"`
+	BlockExcessiveClients              bool    `json:"BlockExcessiveClients"`
+	ExcessiveThreshold                 float64 `json:"ExcessiveThreshold"`
+	IPv4PrefixLength                   int     `json:"IPv4PrefixLength"`
+	IPv6PrefixLength                   int     `json:"IPv6PrefixLength"`
+	MaxWaitDurationMs                  int64   `json:"MaxWaitDurationMs"`
+	PersistDurationMs                  int64   `json:"PersistDurationMs"`
+	FastPcbTestPercentage              float64 `json:"FastPcbTestPercentage"`
+	FastPcbTestBlockDurationMs         int64   `json:"FastPcbTestBlockDurationMs"`
+	BlockAbnormalColdStart             bool    `json:"BlockAbnormalColdStart"`
+	AbnormalColdStartTorrentSizeLimit  int64   `json:"AbnormalColdStartTorrentSizeLimit"`
+	AbnormalColdStartDetectionProgress float64 `json:"AbnormalColdStartDetectionProgress"`
+	AbnormalColdStartDetectionSize     int64   `json:"AbnormalColdStartDetectionSize"`
+	AbnormalColdStartMinimumProgress   float64 `json:"AbnormalColdStartMinimumProgress"`
 }
 
 func DefaultPCBConfig() PCBConfig {
 	return PCBConfig{
-		Enabled:                 true,
-		MinimumSize:             50_000_000,
-		MaximumDifference:       0.1,
-		RewindMaximumDifference: 0.07,
-		BlockExcessiveClients:   true,
-		ExcessiveThreshold:      1.5,
-		IPv4PrefixLength:        32,
-		IPv6PrefixLength:        56,
-		MaxWaitDurationMs:       30_000,
-		PersistDurationMs:       1_209_600_000, // 14 days
+		Enabled:                            true,
+		BanDurationMs:                      2_592_000_000, // 30 days
+		MinimumSize:                        50_000_000,
+		MaximumDifference:                  0.1,
+		RewindMaximumDifference:            0.07,
+		BlockExcessiveClients:              true,
+		ExcessiveThreshold:                 1.5,
+		IPv4PrefixLength:                   32,
+		IPv6PrefixLength:                   56,
+		MaxWaitDurationMs:                  30_000,
+		PersistDurationMs:                  1_209_600_000, // 14 days
+		FastPcbTestPercentage:              0.1,
+		FastPcbTestBlockDurationMs:         15_000,
+		BlockAbnormalColdStart:             true,
+		AbnormalColdStartTorrentSizeLimit:  21_474_836_480, // 20 GiB
+		AbnormalColdStartDetectionProgress: 0.0006,
+		AbnormalColdStartDetectionSize:     1_073_741_824, // 1 GiB
+		AbnormalColdStartMinimumProgress:   0.0003,
 	}
 }
 
 func (c *PCBConfig) FillDefaults() {
 	def := DefaultPCBConfig()
+	if c.BanDurationMs <= 0 {
+		c.BanDurationMs = def.BanDurationMs
+	}
 	if c.MinimumSize <= 0 {
 		c.MinimumSize = def.MinimumSize
 	}
@@ -64,10 +83,27 @@ func (c *PCBConfig) FillDefaults() {
 	if c.PersistDurationMs <= 0 {
 		c.PersistDurationMs = def.PersistDurationMs
 	}
+	if c.FastPcbTestBlockDurationMs <= 0 {
+		c.FastPcbTestBlockDurationMs = def.FastPcbTestBlockDurationMs
+	}
+	if c.AbnormalColdStartTorrentSizeLimit <= 0 {
+		c.AbnormalColdStartTorrentSizeLimit = def.AbnormalColdStartTorrentSizeLimit
+	}
+	if c.AbnormalColdStartDetectionProgress <= 0 {
+		c.AbnormalColdStartDetectionProgress = def.AbnormalColdStartDetectionProgress
+	}
+	if c.AbnormalColdStartDetectionSize <= 0 {
+		c.AbnormalColdStartDetectionSize = def.AbnormalColdStartDetectionSize
+	}
+	if c.AbnormalColdStartMinimumProgress <= 0 {
+		c.AbnormalColdStartMinimumProgress = def.AbnormalColdStartMinimumProgress
+	}
 }
 
 type PCBResult struct {
 	Ban            bool
+	Reportable     bool
+	BanDurationMs  int64
 	Rule           string
 	Description    string
 	StructuredData string
@@ -75,7 +111,8 @@ type PCBResult struct {
 
 // ProgressCheatBlocker implements PeerBanHelper's ProgressCheatBlocker algorithm:
 // per-address & per-prefix incremental upload tracking, excessive download check,
-// progress difference check with delay window, and progress rewind detection.
+// abnormal cold-start check, progress difference check with delay window,
+// progress rewind detection, and fast PCB disconnect test.
 type ProgressCheatBlocker struct {
 	mu     sync.Mutex
 	cfg    PCBConfig
@@ -227,14 +264,36 @@ func (pcb *ProgressCheatBlocker) Check(ctx context.Context, torrent qbittorrent.
 		pcb.saveState(ctx, rangeState)
 	}()
 
+	resetDelayWindow := func() {
+		addrState.BanDelayWindowEnd = 0
+		rangeState.BanDelayWindowEnd = 0
+	}
+	checkDelayWindow := func() bool {
+		if addrState.BanDelayWindowEnd == 0 && rangeState.BanDelayWindowEnd == 0 {
+			end := nowMs + cfg.MaxWaitDurationMs
+			addrState.BanDelayWindowEnd = end
+			rangeState.BanDelayWindowEnd = end
+			return false
+		}
+		if (addrState.BanDelayWindowEnd > 0 && nowMs >= addrState.BanDelayWindowEnd) ||
+			(rangeState.BanDelayWindowEnd > 0 && nowMs >= rangeState.BanDelayWindowEnd) {
+			resetDelayWindow()
+			return true
+		}
+		return false
+	}
+
 	// 1. Excessive download check
 	if cfg.BlockExcessiveClients {
 		thresholdBytes := float64(torrentSize) * cfg.ExcessiveThreshold
 		if float64(computedUploaded) > thresholdBytes {
+			resetDelayWindow()
 			sd["reason"] = "excessive_download"
 			sd["excessiveThreshold"] = cfg.ExcessiveThreshold
 			return PCBResult{
 				Ban:            true,
+				Reportable:     true,
+				BanDurationMs:  cfg.BanDurationMs,
 				Rule:           "pcb-excessive-download",
 				Description:    fmt.Sprintf("Excessive download: uploaded=%d > %.0f (%.2fx of torrent %d)", computedUploaded, thresholdBytes, cfg.ExcessiveThreshold, torrentSize),
 				StructuredData: mustJSON(sd),
@@ -242,39 +301,104 @@ func (pcb *ProgressCheatBlocker) Check(ctx context.Context, torrent qbittorrent.
 		}
 	}
 
-	// 2. Progress rewind check (applies when client's reported progress drops beyond tolerance)
-	if cfg.RewindMaximumDifference >= 0 {
-		lastProg := max(addrState.LastReportProgress, rangeState.LastReportProgress)
-		if lastProg > 0 && clientProgress < lastProg {
-			rewind := lastProg - clientProgress
-			if rewind > cfg.RewindMaximumDifference {
-				sd["reason"] = "progress_rewind"
-				sd["rewind"] = rewind
+	delayPending := false
+
+	// 2. Abnormal cold-start check (large torrents where peer uploads heavily yet stays near 0% progress)
+	if cfg.BlockAbnormalColdStart && torrentSize >= cfg.AbnormalColdStartTorrentSizeLimit {
+		if (computedProgress >= cfg.AbnormalColdStartDetectionProgress || computedUploaded >= cfg.AbnormalColdStartDetectionSize) &&
+			clientProgress < cfg.AbnormalColdStartMinimumProgress {
+			delayPending = true
+			if checkDelayWindow() {
+				sd["reason"] = "abnormal_cold_start"
 				return PCBResult{
 					Ban:            true,
-					Rule:           "pcb-progress-rewind",
-					Description:    fmt.Sprintf("Progress rewind: reported %.2f%% dropped from %.2f%% (diff %.2f%% > %.2f%%)", clientProgress*100, lastProg*100, rewind*100, cfg.RewindMaximumDifference*100),
+					Reportable:     true,
+					BanDurationMs:  cfg.BanDurationMs,
+					Rule:           "pcb-abnormal-cold-start",
+					Description:    fmt.Sprintf("Abnormal cold start: uploaded=%d (%.4f%%) on %dB torrent with reported progress %.4f%%", computedUploaded, computedProgress*100, torrentSize, clientProgress*100),
 					StructuredData: mustJSON(sd),
 				}
 			}
 		}
 	}
 
-	// 进度追平或回到容差内时清除旧窗口，只有持续异常才封禁。
+	// 3. Progress rewind check (aligned with Java PBH: skip when computedProgress <= clientProgress;
+	// 0% reported progress uses delay window to avoid reconnect false positives)
+	if cfg.RewindMaximumDifference >= 0 && computedProgress > clientProgress {
+		lastProg := max(addrState.LastReportProgress, rangeState.LastReportProgress)
+		if lastProg > 0 && clientProgress < lastProg {
+			rewind := lastProg - clientProgress
+			if rewind > cfg.RewindMaximumDifference {
+				if clientProgress == 0 {
+					delayPending = true
+					if checkDelayWindow() {
+						sd["reason"] = "progress_rewind"
+						sd["rewind"] = rewind
+						return PCBResult{
+							Ban:            true,
+							Reportable:     true,
+							BanDurationMs:  cfg.BanDurationMs,
+							Rule:           "pcb-progress-rewind",
+							Description:    fmt.Sprintf("Progress rewind: reported %.2f%% dropped from %.2f%% (diff %.2f%% > %.2f%%)", clientProgress*100, lastProg*100, rewind*100, cfg.RewindMaximumDifference*100),
+							StructuredData: mustJSON(sd),
+						}
+					}
+				} else {
+					resetDelayWindow()
+					sd["reason"] = "progress_rewind"
+					sd["rewind"] = rewind
+					return PCBResult{
+						Ban:            true,
+						Reportable:     true,
+						BanDurationMs:  cfg.BanDurationMs,
+						Rule:           "pcb-progress-rewind",
+						Description:    fmt.Sprintf("Progress rewind: reported %.2f%% dropped from %.2f%% (diff %.2f%% > %.2f%%)", clientProgress*100, lastProg*100, rewind*100, cfg.RewindMaximumDifference*100),
+						StructuredData: mustJSON(sd),
+					}
+				}
+			}
+		}
+	}
+
+	// 4. Progress difference check with delay window
 	diff := computedProgress - clientProgress
-	if diff <= cfg.MaximumDifference {
-		addrState.BanDelayWindowEnd = 0
-		rangeState.BanDelayWindowEnd = 0
-	} else if addrState.BanDelayWindowEnd == 0 {
-		addrState.BanDelayWindowEnd = nowMs + cfg.MaxWaitDurationMs
-		rangeState.BanDelayWindowEnd = addrState.BanDelayWindowEnd
-	} else if nowMs >= addrState.BanDelayWindowEnd {
-		sd["reason"] = "progress_difference"
-		sd["difference"] = diff
-		return PCBResult{
-			Ban: true, Rule: "pcb-progress-difference",
-			Description:    fmt.Sprintf("Incorrect progress: reported %.2f%%, computed %.2f%% (diff %.2f%% > %.2f%%)", clientProgress*100, computedProgress*100, diff*100, cfg.MaximumDifference*100),
-			StructuredData: mustJSON(sd),
+	if diff > cfg.MaximumDifference {
+		delayPending = true
+		if checkDelayWindow() {
+			sd["reason"] = "progress_difference"
+			sd["difference"] = diff
+			return PCBResult{
+				Ban:            true,
+				Reportable:     true,
+				BanDurationMs:  cfg.BanDurationMs,
+				Rule:           "pcb-progress-difference",
+				Description:    fmt.Sprintf("Incorrect progress: reported %.2f%%, computed %.2f%% (diff %.2f%% > %.2f%%)", clientProgress*100, computedProgress*100, diff*100, cfg.MaximumDifference*100),
+				StructuredData: mustJSON(sd),
+			}
+		}
+	}
+
+	if delayPending {
+		return PCBResult{}
+	}
+	resetDelayWindow()
+
+	// 5. Fast PCB test: once uploaded exceeds FastPcbTestPercentage of torrent size,
+	// disconnect briefly (short unreportable ban) once per peer/range to test real progress reporting.
+	if cfg.FastPcbTestPercentage > 0 && (!addrState.FastPCBTestDone || !rangeState.FastPCBTestDone) {
+		if float64(computedUploaded) >= cfg.FastPcbTestPercentage*float64(torrentSize) {
+			addrState.FastPCBTestDone = true
+			rangeState.FastPCBTestDone = true
+			sd["reason"] = "fast_pcb_test"
+			sd["fastPcbTestPercentage"] = cfg.FastPcbTestPercentage
+			return PCBResult{
+				Ban:            true,
+				Reportable:     false,
+				BanDurationMs:  cfg.FastPcbTestBlockDurationMs,
+				Rule:           "pcb-fast-test",
+				Description:    fmt.Sprintf("Fast PCB disconnect test triggered at %.2f%% uploaded", computedProgress*100),
+				StructuredData: mustJSON(sd),
+			}
 		}
 	}
 

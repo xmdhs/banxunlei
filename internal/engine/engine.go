@@ -29,16 +29,21 @@ type Options struct {
 	ExternalBanListURL  string
 	UseJavaDefaults     bool
 	EnableBuiltinRules  bool
-	AutoRangeBan        bool
+	AutoRangeBan        rules.AutoRangeBanConfig
+	AntiVampire         rules.AntiVampireConfig
+	MultiDialing        rules.MultiDialingConfig
+	IdleConnection      rules.IdleConnectionConfig
 	PeerIDBlacklist     []string
 	ClientNameBlacklist []string
 	PCB                 rules.PCBConfig
 }
 
 type Engine struct {
-	store *store.Store
-	btn   *btn.Client
-	pcb   *rules.ProgressCheatBlocker
+	store     *store.Store
+	btn       *btn.Client
+	pcb       *rules.ProgressCheatBlocker
+	multiDial *rules.MultiDialingBlocker
+	idleProt  *rules.IdleConnectionProtector
 
 	mu                sync.RWMutex
 	opts              Options
@@ -56,9 +61,11 @@ type Engine struct {
 
 func New(ctx context.Context, st *store.Store, btnClient *btn.Client, opts Options) (*Engine, error) {
 	e := &Engine{
-		store: st,
-		btn:   btnClient,
-		pcb:   rules.NewProgressCheatBlocker(opts.PCB, st),
+		store:     st,
+		btn:       btnClient,
+		pcb:       rules.NewProgressCheatBlocker(opts.PCB, st),
+		multiDial: rules.NewMultiDialingBlocker(opts.MultiDialing),
+		idleProt:  rules.NewIdleConnectionProtector(opts.IdleConnection),
 	}
 	e.externalIPList.Store(rules.NewEmptyIPList())
 	apply, err := e.PrepareOptions(opts)
@@ -95,6 +102,12 @@ func (e *Engine) PrepareOptions(opts Options) (func(), error) {
 	peerRules = append(peerRules, customPeer...)
 	clientRules = append(clientRules, customClient...)
 
+	opts.AutoRangeBan.FillDefaults()
+	opts.AntiVampire.FillDefaults()
+	opts.MultiDialing.FillDefaults()
+	opts.IdleConnection.FillDefaults()
+	opts.PCB.FillDefaults()
+
 	return func() {
 		e.mu.Lock()
 		if e.opts.ExternalBanListURL != opts.ExternalBanListURL {
@@ -106,6 +119,8 @@ func (e *Engine) PrepareOptions(opts Options) (func(), error) {
 		e.clientNameRules = clientRules
 		e.mu.Unlock()
 		e.pcb.UpdateConfig(opts.PCB)
+		e.multiDial.UpdateConfig(opts.MultiDialing)
+		e.idleProt.UpdateConfig(opts.IdleConnection)
 	}, nil
 }
 
@@ -159,6 +174,7 @@ func (e *Engine) CleanupPCB(ctx context.Context) {
 	if deleted, err := e.pcb.CleanupExpired(ctx); err == nil && deleted > 0 {
 		log.Printf("[PCB] cleaned up %d expired records", deleted)
 	}
+	e.multiDial.Cleanup(time.Now())
 }
 
 func (e *Engine) CleanupSwarm(ctx context.Context) {
@@ -299,6 +315,7 @@ func addedOnlyDiff(prevSorted, nextSorted []string) ([]string, bool) {
 }
 
 type banDecision struct {
+	banDurationMs  int64
 	rangeExpiry    int64
 	reportable     bool
 	module         string
@@ -335,12 +352,12 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 	clientNameRules := e.clientNameRules
 	e.mu.RUnlock()
 	rangeSnapshot := make(map[netip.Prefix]int64)
-	if opts.AutoRangeBan {
+	if opts.AutoRangeBan.Enabled {
 		for _, ban := range active {
 			if ban.DirectUntil <= nowMs {
 				continue
 			}
-			if pfx, err := autoRangePrefix(ban.IP); err == nil {
+			if pfx, err := opts.AutoRangeBan.PrefixForIP(ban.IP); err == nil {
 				rangeSnapshot[pfx] = max(rangeSnapshot[pfx], ban.DirectUntil)
 			}
 		}
@@ -361,6 +378,7 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 		addedMu              sync.Mutex
 		newBans              []store.BanRecord
 		stillConnectedBanned = make(map[string]struct{})
+		seenIdleKeys         = make(map[string]struct{})
 		pcbBatch             []store.PCBState
 		swarmBatch           []store.SwarmObservation
 		torrentSnaps         = make([]ActiveTorrentSnapshot, 0, len(torrents))
@@ -441,7 +459,12 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 					addedMu.Unlock()
 					continue
 				}
-				dec, shouldBan := e.evaluatePeer(gctx, pcb, t, p, now, opts, btnClient, peerIDRules, clientNameRules, extIPList, rangeSnapshot)
+				if opts.IdleConnection.Enabled {
+					addedMu.Lock()
+					seenIdleKeys[rules.IdleEntryKey(t.Hash, p)] = struct{}{}
+					addedMu.Unlock()
+				}
+				dec, shouldBan := e.evaluatePeer(gctx, pcb, torrentID, t, p, now, opts, btnClient, peerIDRules, clientNameRules, extIPList, rangeSnapshot)
 				peerSnaps = append(peerSnaps, ActivePeerSnapshot{
 					IP:         p.IP,
 					Port:       p.Port,
@@ -457,6 +480,9 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 					continue
 				}
 				until := expireAtMs
+				if dec.banDurationMs > 0 {
+					until = now.Add(time.Duration(dec.banDurationMs) * time.Millisecond).UnixMilli()
+				}
 				if dec.rangeExpiry > 0 {
 					until = min(until, dec.rangeExpiry)
 				}
@@ -513,6 +539,7 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 		e.lastScanErr.Store(err.Error())
 		return err
 	}
+	e.idleProt.SweepUnseen(seenIdleKeys)
 
 	if err := e.store.UpsertPCBStates(ctx, pcbBatch); err != nil {
 		return fmt.Errorf("写入 PCB 状态: %w", err)
@@ -559,6 +586,7 @@ func (e *Engine) Scan(ctx context.Context, q *qbittorrent.Qbit) (scanErr error) 
 func (e *Engine) evaluatePeer(
 	ctx context.Context,
 	pcb *rules.ProgressCheatBlocker,
+	torrentID string,
 	t qbittorrent.TorrentsInfo,
 	p qbittorrent.Peer,
 	now time.Time,
@@ -614,14 +642,39 @@ func (e *Engine) evaluatePeer(
 		}
 	}
 
-	// 5. Progress Cheat Blocker (aligned with Java PCB)
+	// 5. AntiVampire (aligned with Java PBH Xunlei preset)
+	if avRes := rules.CheckAntiVampire(opts.AntiVampire, t, p); avRes.Ban {
+		return banDecision{
+			banDurationMs:  avRes.BanDurationMs,
+			reportable:     true,
+			module:         "banxunlei.anti-vampire",
+			rule:           avRes.Rule,
+			description:    avRes.Description,
+			structuredData: avRes.StructuredData,
+		}, true
+	}
+
+	// 6. Progress Cheat Blocker (aligned with Java PCB)
 	if pcbRes := pcb.Check(ctx, t, p, now); pcbRes.Ban {
 		return banDecision{
-			reportable:     true,
+			banDurationMs:  pcbRes.BanDurationMs,
+			reportable:     pcbRes.Reportable,
 			module:         "banxunlei.progress-cheat-blocker",
 			rule:           pcbRes.Rule,
 			description:    pcbRes.Description,
 			structuredData: pcbRes.StructuredData,
+		}, true
+	}
+
+	// 7. Idle Connection DoS Protection (aligned with Java PBH)
+	if idleRes := e.idleProt.Check(t, p, now); idleRes.Ban {
+		return banDecision{
+			banDurationMs:  idleRes.BanDurationMs,
+			reportable:     true,
+			module:         "banxunlei.idle-connection-dos-protection",
+			rule:           idleRes.Rule,
+			description:    idleRes.Description,
+			structuredData: idleRes.StructuredData,
 		}, true
 	}
 
@@ -660,10 +713,21 @@ func (e *Engine) evaluatePeer(
 				structuredData: marshalSD(map[string]any{"comment": comment}),
 			}, true
 		}
-		if opts.AutoRangeBan {
-			if pfx, err := autoRangePrefix(p.IP); err == nil {
+		if mdRes := e.multiDial.Check(torrentID, p, now); mdRes.Ban {
+			return banDecision{
+				banDurationMs:  mdRes.BanDurationMs,
+				reportable:     true,
+				module:         "banxunlei.multi-dialing-blocker",
+				rule:           mdRes.Rule,
+				description:    mdRes.Description,
+				structuredData: mdRes.StructuredData,
+			}, true
+		}
+		if opts.AutoRangeBan.Enabled {
+			if pfx, err := opts.AutoRangeBan.PrefixForIP(p.IP); err == nil {
 				if until := rangeSnapshot[pfx]; until > now.UnixMilli() {
 					return banDecision{
+						banDurationMs:  opts.AutoRangeBan.BanDurationMs,
 						reportable:     true,
 						module:         "banxunlei.auto-range-ban",
 						rangeExpiry:    until,
@@ -679,17 +743,7 @@ func (e *Engine) evaluatePeer(
 	return banDecision{}, false
 }
 
-func autoRangePrefix(ip string) (netip.Prefix, error) {
-	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
-	if err != nil {
-		return netip.Prefix{}, err
-	}
-	addr = addr.Unmap()
-	if addr.Is6() {
-		return addr.Prefix(48)
-	}
-	return addr.Prefix(24)
-}
+
 
 // isAcceptableSwarmPeer mirrors Sparkle3's PingSwarmController.isAcceptableSwarm check.
 func isAcceptableSwarmPeer(p qbittorrent.Peer) bool {

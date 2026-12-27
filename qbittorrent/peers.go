@@ -56,6 +56,17 @@ func (t TorrentsInfo) EffectiveSize() int64 {
 	return t.Size
 }
 
+func (t TorrentsInfo) IsSeeding() bool {
+	if t.Progress >= 1.0 {
+		return true
+	}
+	switch t.State {
+	case "uploading", "stalledUP", "queuedUP", "forcedUP", "checkingUP":
+		return true
+	}
+	return false
+}
+
 type TorrentProperties struct {
 	IsPrivate *bool `json:"is_private"`
 	PieceSize int64 `json:"piece_size"`

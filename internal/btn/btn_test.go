@@ -511,6 +511,9 @@ func TestBTNModuleNameMapping(t *testing.T) {
 		"banxunlei.btn-ip-denylist":        "com.ghostchu.peerbanhelper.module.impl.rule.BtnNetworkOnline",
 		"banxunlei.external-ip-list":       "com.ghostchu.peerbanhelper.module.impl.rule.IPBlackRuleList",
 		"banxunlei.auto-range-ban":         "com.ghostchu.peerbanhelper.module.impl.rule.AutoRangeBan",
+		"banxunlei.anti-vampire":                 "com.ghostchu.peerbanhelper.module.impl.rule.AntiVampire",
+		"banxunlei.multi-dialing-blocker":        "com.ghostchu.peerbanhelper.module.impl.rule.MultiDialingBlocker",
+		"banxunlei.idle-connection-dos-protection": "com.ghostchu.peerbanhelper.module.impl.rule.IdleConnectionDosProtection",
 		"custom.module":                    "custom.module",
 	}
 	for in, want := range cases {

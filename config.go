@@ -27,12 +27,15 @@ type WebUIConfig struct {
 }
 
 type RulesConfig struct {
-	UseJavaDefaults     bool            `json:"UseJavaDefaults"`
-	EnableBuiltinRules  bool            `json:"EnableBuiltinRules"`
-	AutoRangeBan        bool            `json:"AutoRangeBan"`
-	PeerIDBlacklist     []string        `json:"PeerIDBlacklist"`
-	ClientNameBlacklist []string        `json:"ClientNameBlacklist"`
-	PCB                 rules.PCBConfig `json:"PCB"`
+	UseJavaDefaults     bool                       `json:"UseJavaDefaults"`
+	EnableBuiltinRules  bool                       `json:"EnableBuiltinRules"`
+	AutoRangeBan        rules.AutoRangeBanConfig   `json:"AutoRangeBan"`
+	AntiVampire         rules.AntiVampireConfig    `json:"AntiVampire"`
+	MultiDialing        rules.MultiDialingConfig   `json:"MultiDialing"`
+	IdleConnection      rules.IdleConnectionConfig `json:"IdleConnection"`
+	PeerIDBlacklist     []string                   `json:"PeerIDBlacklist"`
+	ClientNameBlacklist []string                   `json:"ClientNameBlacklist"`
+	PCB                 rules.PCBConfig            `json:"PCB"`
 }
 
 type Config struct {
@@ -67,7 +70,10 @@ func DefaultConfig() Config {
 		Rules: RulesConfig{
 			UseJavaDefaults:    true,
 			EnableBuiltinRules: true,
-			AutoRangeBan:       true,
+			AutoRangeBan:       rules.DefaultAutoRangeBanConfig(),
+			AntiVampire:        rules.DefaultAntiVampireConfig(),
+			MultiDialing:       rules.DefaultMultiDialingConfig(),
+			IdleConnection:     rules.DefaultIdleConnectionConfig(),
 			PCB:                rules.DefaultPCBConfig(),
 		},
 	}
@@ -103,6 +109,10 @@ func LoadConfig(path string) (Config, bool, error) {
 		cfg.WebUI.Token = randomHex(16)
 		changed = true
 	}
+	cfg.Rules.AutoRangeBan.FillDefaults()
+	cfg.Rules.AntiVampire.FillDefaults()
+	cfg.Rules.MultiDialing.FillDefaults()
+	cfg.Rules.IdleConnection.FillDefaults()
 	cfg.Rules.PCB.FillDefaults()
 	return cfg, changed, nil
 }

@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"encoding/json"
 	"context"
 	"path/filepath"
 	"testing"
@@ -115,6 +116,7 @@ func TestProgressCheatBlocker(t *testing.T) {
 	cfg := DefaultPCBConfig()
 	cfg.MinimumSize = 1024 * 1024 // 1 MiB for test
 	cfg.MaxWaitDurationMs = 10_000
+	cfg.FastPcbTestPercentage = 0
 	pcb := NewProgressCheatBlocker(cfg, st)
 
 	ctx := context.Background()
@@ -185,7 +187,9 @@ func TestPCBWindowResetAcrossBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	pcb := NewProgressCheatBlocker(DefaultPCBConfig(), st)
+	pcbCfg := DefaultPCBConfig()
+	pcbCfg.FastPcbTestPercentage = 0
+	pcb := NewProgressCheatBlocker(pcbCfg, st)
 	now := time.Now()
 	tor := qbittorrent.TorrentsInfo{Hash: "example", TotalSize: 100000000}
 	p := qbittorrent.Peer{IP: "192.0.2.1", UpSpeed: 1000000}
@@ -212,5 +216,177 @@ func TestPCBWindowResetAcrossBatches(t *testing.T) {
 		if err := st.UpsertPCBStates(ctx, changes); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestParseStringRuleShorthand(t *testing.T) {
+	r, err := ParseStringRule("STARTS_WITH:-XL")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if r.Match("-XL0012-abc") != ActionBan || r.Match("-qB4650-") != ActionNoAction {
+		t.Fatalf("unexpected match result for STARTS_WITH shorthand")
+	}
+
+	r2, err := ParseStringRule("CONTAINS:XunLei")
+	if err != nil || r2.Match("XunLei 0.0.1.9") != ActionBan {
+		t.Fatalf("unexpected CONTAINS shorthand result: err=%v", err)
+	}
+
+	r3, err := ParseStringRule("LENGTH:4-6")
+	if err != nil || r3.Match("abcd") != ActionBan || r3.Match("ab") != ActionNoAction || r3.Match("abcdefg") != ActionNoAction {
+		t.Fatalf("unexpected LENGTH shorthand result: err=%v", err)
+	}
+
+	if _, err := ParseStringRule("STARTS_WITH:"); err == nil {
+		t.Fatalf("expected error for empty content shorthand")
+	}
+}
+
+func TestAntiVampire(t *testing.T) {
+	cfg := DefaultAntiVampireConfig()
+	downloading := qbittorrent.TorrentsInfo{Hash: "t1", State: "downloading", Progress: 0.5}
+	seeding := qbittorrent.TorrentsInfo{Hash: "t2", State: "uploading", Progress: 1.0}
+
+	legacy := qbittorrent.Peer{PeerIdClient: "-XL0012-", Client: "XunLei 0.0.1.2"}
+	if res := CheckAntiVampire(cfg, downloading, legacy); !res.Ban || res.Rule != "anti-vampire-xunlei" {
+		t.Fatalf("legacy xunlei should be banned while downloading: %+v", res)
+	}
+	if res := CheckAntiVampire(cfg, seeding, legacy); !res.Ban {
+		t.Fatalf("legacy xunlei should be banned while seeding: %+v", res)
+	}
+
+	post0019 := qbittorrent.Peer{PeerIdClient: "-XL0019-", Client: "XunLei 0.0.1.9"}
+	if res := CheckAntiVampire(cfg, downloading, post0019); res.Ban {
+		t.Fatalf("xunlei 0019 should NOT be banned while downloading: %+v", res)
+	}
+	if res := CheckAntiVampire(cfg, seeding, post0019); !res.Ban || res.Rule != "anti-vampire-xunlei-seeding" {
+		t.Fatalf("xunlei 0019 should be banned while seeding: %+v", res)
+	}
+
+	normal := qbittorrent.Peer{PeerIdClient: "-qB4650-", Client: "qBittorrent/4.6.5"}
+	if res := CheckAntiVampire(cfg, seeding, normal); res.Ban {
+		t.Fatalf("normal client should not be banned: %+v", res)
+	}
+}
+
+func TestMultiDialingBlocker(t *testing.T) {
+	cfg := DefaultMultiDialingConfig()
+	cfg.TolerateNumIPv4 = 2
+	cfg.KeepHunting = true
+	md := NewMultiDialingBlocker(cfg)
+	now := time.Now()
+
+	// Handshaking peer should be ignored
+	if res := md.Check("tor1", qbittorrent.Peer{IP: "203.0.113.1", UpSpeed: 0, DlSpeed: 0}, now); res.Ban {
+		t.Fatalf("handshaking peer should be ignored")
+	}
+	if res := md.Check("tor1", qbittorrent.Peer{IP: "203.0.113.1", UpSpeed: 100}, now); res.Ban {
+		t.Fatalf("1st IP should not ban")
+	}
+	if res := md.Check("tor1", qbittorrent.Peer{IP: "203.0.113.2", UpSpeed: 100}, now); res.Ban {
+		t.Fatalf("2nd IP should not ban")
+	}
+	if res := md.Check("tor1", qbittorrent.Peer{IP: "203.0.113.3", UpSpeed: 100}, now); !res.Ban || res.Rule != "multi-dialing" {
+		t.Fatalf("3rd IP in same /24 should ban: %+v", res)
+	}
+	// KeepHunting should trigger even after cache expires
+	later := now.Add(time.Duration(cfg.CacheLifespanS+60) * time.Second)
+	if res := md.Check("tor1", qbittorrent.Peer{IP: "203.0.113.99", UpSpeed: 100}, later); !res.Ban || res.Rule != "multi-dialing-hunting" {
+		t.Fatalf("keep-hunting should ban subsequent IP in hunted subnet: %+v", res)
+	}
+}
+
+func TestIdleConnectionDosProtection(t *testing.T) {
+	cfg := DefaultIdleConnectionConfig()
+	cfg.Enabled = true
+	cfg.MaxAllowedIdleTimeMs = 10_000
+	cfg.IdleSpeedThreshold = 64
+	ic := NewIdleConnectionProtector(cfg)
+
+	seeding := qbittorrent.TorrentsInfo{Hash: "t1", State: "uploading", Progress: 1.0}
+	downloading := qbittorrent.TorrentsInfo{Hash: "t2", State: "downloading", Progress: 0.5}
+	now := time.Now()
+
+	// Mode 0: downloading torrent with active flag 'd' should be exempt
+	if res := ic.Check(downloading, qbittorrent.Peer{IP: "198.51.100.1", Port: 6881, Flags: "d"}, now); res.Ban {
+		t.Fatalf("downloading peer with flag d should be exempt in mode 0")
+	}
+
+	// Seeding torrent with idle peer should ban after MaxAllowedIdleTimeMs
+	p := qbittorrent.Peer{IP: "198.51.100.2", Port: 6881, UpSpeed: 10, DlSpeed: 0, Uploaded: 100, Progress: 0.2}
+	if res := ic.Check(seeding, p, now); res.Ban {
+		t.Fatalf("first observation should not ban")
+	}
+	if res := ic.Check(seeding, p, now.Add(5*time.Second)); res.Ban {
+		t.Fatalf("5s idle should not ban yet")
+	}
+	if res := ic.Check(seeding, p, now.Add(11*time.Second)); !res.Ban || res.Rule != "idle-connection-dos" {
+		t.Fatalf("11s idle should ban: %+v", res)
+	}
+
+	// SweepUnseen removes entry after > 5 consecutive misses
+	p2 := qbittorrent.Peer{IP: "198.51.100.3", Port: 6881, UpSpeed: 0, DlSpeed: 0}
+	ic.Check(seeding, p2, now)
+	for range 6 {
+		ic.SweepUnseen(map[string]struct{}{})
+	}
+	if res := ic.Check(seeding, p2, now.Add(20*time.Second)); res.Ban {
+		t.Fatalf("swept entry should have been reset and not ban immediately")
+	}
+}
+
+func TestAutoRangeBanConfigJSON(t *testing.T) {
+	var c1 AutoRangeBanConfig
+	if err := json.Unmarshal([]byte(`true`), &c1); err != nil || !c1.Enabled || c1.IPv4Prefix != 30 || c1.IPv6Prefix != 48 {
+		t.Fatalf("legacy true unmarshal failed: %+v, err=%v", c1, err)
+	}
+	var c2 AutoRangeBanConfig
+	if err := json.Unmarshal([]byte(`false`), &c2); err != nil || c2.Enabled {
+		t.Fatalf("legacy false unmarshal failed: %+v, err=%v", c2, err)
+	}
+	var c3 AutoRangeBanConfig
+	if err := json.Unmarshal([]byte(`{"Enabled":true,"IPv4Prefix":24,"IPv6Prefix":56,"BanDurationMs":3600000}`), &c3); err != nil {
+		t.Fatalf("object unmarshal failed: %v", err)
+	}
+	if !c3.Enabled || c3.IPv4Prefix != 24 || c3.IPv6Prefix != 56 || c3.BanDurationMs != 3600000 {
+		t.Fatalf("unexpected object config: %+v", c3)
+	}
+}
+
+func TestPCBFastTestAndAbnormalColdStart(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(filepath.Join(t.TempDir(), "pcb_new.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cfg := DefaultPCBConfig()
+	cfg.MaxWaitDurationMs = 10_000
+	pcb := NewProgressCheatBlocker(cfg, st)
+	now := time.Now()
+
+	// 1. Fast PCB test triggers once at >= 10%, unreportable, short duration, persisted
+	torSmall := qbittorrent.TorrentsInfo{Hash: "fast1", TotalSize: 100_000_000}
+	pFast := qbittorrent.Peer{IP: "198.51.100.50", UpSpeed: 1000, Uploaded: 10_000_000, Progress: 0.5}
+	res := pcb.Check(ctx, torSmall, pFast, now)
+	if !res.Ban || res.Rule != "pcb-fast-test" || res.Reportable || res.BanDurationMs != cfg.FastPcbTestBlockDurationMs {
+		t.Fatalf("expected fast pcb test ban, got %+v", res)
+	}
+	// Second check should NOT trigger fast pcb test again
+	res2 := pcb.Check(ctx, torSmall, pFast, now.Add(20*time.Second))
+	if res2.Ban {
+		t.Fatalf("fast pcb test should only trigger once, got %+v", res2)
+	}
+
+	// 2. Abnormal cold start on 25 GiB torrent
+	torLarge := qbittorrent.TorrentsInfo{Hash: "cold1", TotalSize: 25 * 1024 * 1024 * 1024}
+	pCold := qbittorrent.Peer{IP: "198.51.100.51", UpSpeed: 1000, Uploaded: 20 * 1024 * 1024, Progress: 0.0001}
+	if r := pcb.Check(ctx, torLarge, pCold, now); r.Ban {
+		t.Fatalf("cold start should wait for delay window first, got %+v", r)
+	}
+	if r := pcb.Check(ctx, torLarge, pCold, now.Add(11*time.Second)); !r.Ban || r.Rule != "pcb-abnormal-cold-start" || !r.Reportable {
+		t.Fatalf("cold start should ban after delay window, got %+v", r)
 	}
 }

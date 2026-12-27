@@ -745,6 +745,12 @@ func btnModuleName(local string) string {
 		return "com.ghostchu.peerbanhelper.module.impl.rule.IPBlackRuleList"
 	case "banxunlei.auto-range-ban":
 		return "com.ghostchu.peerbanhelper.module.impl.rule.AutoRangeBan"
+	case "banxunlei.anti-vampire":
+		return "com.ghostchu.peerbanhelper.module.impl.rule.AntiVampire"
+	case "banxunlei.multi-dialing-blocker":
+		return "com.ghostchu.peerbanhelper.module.impl.rule.MultiDialingBlocker"
+	case "banxunlei.idle-connection-dos-protection":
+		return "com.ghostchu.peerbanhelper.module.impl.rule.IdleConnectionDosProtection"
 	default:
 		return local
 	}

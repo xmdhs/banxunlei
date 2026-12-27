@@ -84,6 +84,9 @@ func (a *appState) toEngineOptions(cfg Config) engine.Options {
 		UseJavaDefaults:     cfg.Rules.UseJavaDefaults,
 		EnableBuiltinRules:  cfg.Rules.EnableBuiltinRules,
 		AutoRangeBan:        cfg.Rules.AutoRangeBan,
+		AntiVampire:         cfg.Rules.AntiVampire,
+		MultiDialing:        cfg.Rules.MultiDialing,
+		IdleConnection:      cfg.Rules.IdleConnection,
 		PeerIDBlacklist:     cfg.Rules.PeerIDBlacklist,
 		ClientNameBlacklist: cfg.Rules.ClientNameBlacklist,
 		PCB:                 cfg.Rules.PCB,
@@ -147,6 +150,10 @@ func (a *appState) reloadConfig(ctx context.Context, raw json.RawMessage) error 
 	if newCfg.BTN.ConfigURL == "" {
 		newCfg.BTN.ConfigURL = DefaultConfig().BTN.ConfigURL
 	}
+	newCfg.Rules.AutoRangeBan.FillDefaults()
+	newCfg.Rules.AntiVampire.FillDefaults()
+	newCfg.Rules.MultiDialing.FillDefaults()
+	newCfg.Rules.IdleConnection.FillDefaults()
 	newCfg.Rules.PCB.FillDefaults()
 	apply, err := a.eng.PrepareOptions(a.toEngineOptions(newCfg))
 	if err != nil {

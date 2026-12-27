@@ -44,22 +44,26 @@ type ActiveSnapshot struct {
 }
 
 type RulesSnapshot struct {
-	UseJavaDefaults        bool            `json:"use_java_defaults"`
-	EnableBuiltinRules     bool            `json:"enable_builtin_rules"`
-	AutoRangeBan           bool            `json:"auto_range_ban"`
-	DefaultPeerIDRules     []string        `json:"default_peer_id_rules"`
-	DefaultClientNameRules []string        `json:"default_client_name_rules"`
-	CustomPeerIDRules      []string        `json:"custom_peer_id_rules"`
-	CustomClientNameRules  []string        `json:"custom_client_name_rules"`
-	BuiltinScripts         []string        `json:"builtin_scripts"`
-	PCB                    rules.PCBConfig `json:"pcb"`
-	ExternalBanListURL     string          `json:"external_ban_list_url"`
-	ExternalRuleCount      int64           `json:"external_rule_count"`
-	BTNEnabled             bool            `json:"btn_enabled"`
-	BTNDenyCount           int             `json:"btn_deny_count"`
-	BTNAllowCount          int             `json:"btn_allow_count"`
-	BTNPermissiveCount     int             `json:"btn_permissive_count"`
-	BTNPeerIdentityCount   int             `json:"btn_peer_identity_count"`
+	UseJavaDefaults        bool                       `json:"use_java_defaults"`
+	EnableBuiltinRules     bool                       `json:"enable_builtin_rules"`
+	AutoRangeBan           bool                       `json:"auto_range_ban"`
+	AutoRangeBanConfig     rules.AutoRangeBanConfig   `json:"auto_range_ban_config"`
+	AntiVampire            rules.AntiVampireConfig    `json:"anti_vampire"`
+	MultiDialing           rules.MultiDialingConfig   `json:"multi_dialing"`
+	IdleConnection         rules.IdleConnectionConfig `json:"idle_connection"`
+	DefaultPeerIDRules     []string                   `json:"default_peer_id_rules"`
+	DefaultClientNameRules []string                   `json:"default_client_name_rules"`
+	CustomPeerIDRules      []string                   `json:"custom_peer_id_rules"`
+	CustomClientNameRules  []string                   `json:"custom_client_name_rules"`
+	BuiltinScripts         []string                   `json:"builtin_scripts"`
+	PCB                    rules.PCBConfig            `json:"pcb"`
+	ExternalBanListURL     string                     `json:"external_ban_list_url"`
+	ExternalRuleCount      int64                      `json:"external_rule_count"`
+	BTNEnabled             bool                       `json:"btn_enabled"`
+	BTNDenyCount           int                        `json:"btn_deny_count"`
+	BTNAllowCount          int                        `json:"btn_allow_count"`
+	BTNPermissiveCount     int                        `json:"btn_permissive_count"`
+	BTNPeerIdentityCount   int                        `json:"btn_peer_identity_count"`
 }
 
 func (e *Engine) ActiveSnapshot() ActiveSnapshot {
@@ -162,7 +166,11 @@ func (e *Engine) RulesSnapshot() RulesSnapshot {
 	snap := RulesSnapshot{
 		UseJavaDefaults:        opts.UseJavaDefaults,
 		EnableBuiltinRules:     opts.EnableBuiltinRules,
-		AutoRangeBan:           opts.AutoRangeBan,
+		AutoRangeBan:           opts.AutoRangeBan.Enabled,
+		AutoRangeBanConfig:     opts.AutoRangeBan,
+		AntiVampire:            opts.AntiVampire,
+		MultiDialing:           opts.MultiDialing,
+		IdleConnection:         opts.IdleConnection,
 		DefaultPeerIDRules:     defPeer,
 		DefaultClientNameRules: defClient,
 		CustomPeerIDRules:      customPeer,

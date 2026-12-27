@@ -51,6 +51,7 @@ type PCBState struct {
 	LastTorrentCompleted int64
 	BanDelayWindowEnd    int64
 	LastTimeSeen         int64
+	FastPCBTestDone      bool
 }
 
 type SwarmObservation struct {
@@ -175,7 +176,8 @@ CREATE TABLE IF NOT EXISTS pcb_state (
 	last_report_progress REAL NOT NULL DEFAULT 0,
 	last_torrent_completed INTEGER NOT NULL DEFAULT 0,
 	ban_delay_window_end INTEGER NOT NULL DEFAULT 0,
-	last_time_seen INTEGER NOT NULL DEFAULT 0
+	last_time_seen INTEGER NOT NULL DEFAULT 0,
+	fast_pcb_test_done INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_pcb_state_seen ON pcb_state(last_time_seen);
@@ -211,7 +213,36 @@ CREATE INDEX IF NOT EXISTS idx_swarm_tracker_seen ON swarm_tracker(last_time_see
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate sqlite: %w", err)
 	}
+	if err := s.ensureColumn("pcb_state", "fast_pcb_test_done", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("migrate pcb_state.fast_pcb_test_done: %w", err)
+	}
 	return nil
+}
+
+func (s *Store) ensureColumn(table, col, colDef string) error {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if strings.EqualFold(name, col) {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, col, colDef))
+	return err
 }
 
 func (s *Store) GetMeta(ctx context.Context, key string) (string, bool, error) {
@@ -437,14 +468,16 @@ func (s *Store) CountStats(ctx context.Context, nowMs, todayStartMs int64) (acti
 
 func (s *Store) GetPCBState(ctx context.Context, key string) (PCBState, bool, error) {
 	var st PCBState
+	var fastDone int
 	err := s.db.QueryRowContext(ctx, `
 SELECT key, tracking_uploaded, last_report_uploaded, last_report_progress,
-	last_torrent_completed, ban_delay_window_end, last_time_seen
+	last_torrent_completed, ban_delay_window_end, last_time_seen, fast_pcb_test_done
 FROM pcb_state WHERE key = ?
 `, key).Scan(
 		&st.Key, &st.TrackingUploaded, &st.LastReportUploaded, &st.LastReportProgress,
-		&st.LastTorrentCompleted, &st.BanDelayWindowEnd, &st.LastTimeSeen,
+		&st.LastTorrentCompleted, &st.BanDelayWindowEnd, &st.LastTimeSeen, &fastDone,
 	)
+	st.FastPCBTestDone = fastDone != 0
 	if errors.Is(err, sql.ErrNoRows) {
 		return PCBState{Key: key}, false, nil
 	}
@@ -464,16 +497,18 @@ func (s *Store) LoadPCBStates(ctx context.Context, keys []string) (map[string]PC
 			args[i] = k
 		}
 		rows, err := s.db.QueryContext(ctx, `SELECT key, tracking_uploaded, last_report_uploaded, last_report_progress,
-            last_torrent_completed, ban_delay_window_end, last_time_seen FROM pcb_state WHERE key IN (?`+strings.Repeat(",?", n-1)+")", args...)
+            last_torrent_completed, ban_delay_window_end, last_time_seen, fast_pcb_test_done FROM pcb_state WHERE key IN (?`+strings.Repeat(",?", n-1)+")", args...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var st PCBState
-			if err := rows.Scan(&st.Key, &st.TrackingUploaded, &st.LastReportUploaded, &st.LastReportProgress, &st.LastTorrentCompleted, &st.BanDelayWindowEnd, &st.LastTimeSeen); err != nil {
+			var fastDone int
+			if err := rows.Scan(&st.Key, &st.TrackingUploaded, &st.LastReportUploaded, &st.LastReportProgress, &st.LastTorrentCompleted, &st.BanDelayWindowEnd, &st.LastTimeSeen, &fastDone); err != nil {
 				rows.Close()
 				return nil, err
 			}
+			st.FastPCBTestDone = fastDone != 0
 			states[st.Key] = st
 		}
 		if err := rows.Err(); err != nil {
@@ -500,15 +535,16 @@ func (s *Store) UpsertPCBStates(ctx context.Context, states []PCBState) error {
 	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO pcb_state(
 	key, tracking_uploaded, last_report_uploaded, last_report_progress,
-	last_torrent_completed, ban_delay_window_end, last_time_seen
-) VALUES(?, ?, ?, ?, ?, ?, ?)
+	last_torrent_completed, ban_delay_window_end, last_time_seen, fast_pcb_test_done
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(key) DO UPDATE SET
 	tracking_uploaded = excluded.tracking_uploaded,
 	last_report_uploaded = excluded.last_report_uploaded,
 	last_report_progress = excluded.last_report_progress,
 	last_torrent_completed = excluded.last_torrent_completed,
 	ban_delay_window_end = excluded.ban_delay_window_end,
-	last_time_seen = excluded.last_time_seen
+	last_time_seen = excluded.last_time_seen,
+	fast_pcb_test_done = excluded.fast_pcb_test_done
 `)
 	if err != nil {
 		return err
@@ -516,7 +552,7 @@ ON CONFLICT(key) DO UPDATE SET
 	defer stmt.Close()
 	for _, st := range states {
 		if _, err = stmt.ExecContext(ctx, st.Key, st.TrackingUploaded, st.LastReportUploaded, st.LastReportProgress,
-			st.LastTorrentCompleted, st.BanDelayWindowEnd, st.LastTimeSeen); err != nil {
+			st.LastTorrentCompleted, st.BanDelayWindowEnd, st.LastTimeSeen, boolToInt(st.FastPCBTestDone)); err != nil {
 			return err
 		}
 	}
