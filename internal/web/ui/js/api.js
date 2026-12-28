@@ -61,7 +61,7 @@ export function setCachedGeo(ip, info) {
   if (ip) geoCache.set(ip, info);
 }
 
-export async function fetchMissingGeo(ips) {
+export async function fetchMissingGeo(ips, signal = undefined) {
   const missing = [];
   const seen = new Set();
   for (const raw of ips || []) {
@@ -75,6 +75,7 @@ export async function fetchMissingGeo(ips) {
     const res = await api("/api/geoip/batch", {
       method: "POST",
       body: JSON.stringify({ ips: missing }),
+      signal,
     });
     let updated = false;
     for (const [ip, info] of Object.entries(res || {})) {

@@ -1,23 +1,41 @@
-import { html, nothing } from "../../vendor/lit.min.js";
-import { LightElement } from "../base.js";
-import { api, fetchMissingGeo, getCachedGeo } from "../api.js";
+import { css, html, nothing } from "../../vendor/lit.min.js";
+import { BxlElement } from "../base.js";
+import { api } from "../api.js";
+import { GeoController, TaskController } from "../controllers.js";
 import {
   censysURL,
   fmtBytes,
-  fmtGeoShort,
   fmtRemaining,
   fmtTime,
   renderProgressBar,
   threatbookURL,
 } from "../format.js";
+import {
+  baseStyles,
+  controlStyles,
+  layoutStyles,
+  tableStyles,
+} from "../styles.js";
+import "../components/pager.js";
 
-export class BxlBans extends LightElement {
+export class BxlBans extends BxlElement {
+  static styles = [
+    baseStyles,
+    layoutStyles,
+    controlStyles,
+    tableStyles,
+    css`
+      .private-pill {
+        margin-left: 4px;
+      }
+    `,
+  ];
+
   static properties = {
     mode: { type: String }, // "active" | "logs"
     modules: { type: Array },
     torrentFilter: { type: String },
     torrentLabel: { type: String },
-    refreshTick: { type: Number },
     search: { state: true },
     moduleFilter: { state: true },
     sort: { state: true },
@@ -25,8 +43,6 @@ export class BxlBans extends LightElement {
     total: { state: true },
     pageSize: { state: true },
     items: { state: true },
-    loading: { state: true },
-    error: { state: true },
   };
 
   constructor() {
@@ -35,7 +51,6 @@ export class BxlBans extends LightElement {
     this.modules = [];
     this.torrentFilter = "";
     this.torrentLabel = "";
-    this.refreshTick = 0;
     this.search = "";
     this.moduleFilter = "";
     this.sort = "ban_at:desc";
@@ -43,33 +58,30 @@ export class BxlBans extends LightElement {
     this.total = 0;
     this.pageSize = 20;
     this.items = [];
-    this.loading = false;
-    this.error = "";
-    this._reqSeq = 0;
+    this._task = new TaskController(this);
+    this._geo = new GeoController(this);
   }
 
-  updated(changed) {
+  willUpdate(changed) {
+    if (!this.hasUpdated) {
+      this.refresh();
+      return;
+    }
     if (changed.has("mode")) {
       this.search = "";
       this.moduleFilter = "";
       this.sort = "ban_at:desc";
       this.page = 1;
-      this.load();
+      this.refresh();
       return;
     }
     if (changed.has("torrentFilter")) {
       this.page = 1;
-      this.load();
-      return;
-    }
-    if (changed.has("refreshTick")) {
-      this.load();
+      this.refresh();
     }
   }
 
-  async load() {
-    const seq = ++this._reqSeq;
-    this.loading = true;
+  refresh() {
     const isActive = this.mode === "active";
     const params = new URLSearchParams({
       active: isActive ? "1" : "0",
@@ -86,28 +98,54 @@ export class BxlBans extends LightElement {
       params.set("torrent", this.torrentFilter);
     }
 
-    try {
-      const data = await api(`/api/bans?${params.toString()}`);
-      if (seq !== this._reqSeq) return;
-      this.items = data.items || [];
-      this.total = data.total || 0;
-      this.pageSize = data.pageSize || 20;
-      this.loading = false;
-      this.error = "";
-      const ips = this.items.map((r) => r.peer_ip);
-      fetchMissingGeo(ips).then((updated) => {
-        if (updated && seq === this._reqSeq) this.requestUpdate();
-      });
-    } catch (err) {
-      if (seq !== this._reqSeq) return;
-      this.loading = false;
-      this.error = err.message || "加载封禁列表失败";
-    }
+    return this._task.run(
+      (signal) => api(`/api/bans?${params.toString()}`, { signal }),
+      {
+        defaultError: "加载封禁列表失败",
+        onSuccess: (data) => {
+          this.items = data.items || [];
+          this.total = data.total || 0;
+          this.pageSize = data.pageSize || 20;
+          this._geo.ensure(this.items.map((r) => r.peer_ip));
+        },
+      }
+    );
   }
 
   _doSearch() {
     this.page = 1;
-    this.load();
+    this.refresh();
+  }
+
+  _onSearchInput(e) {
+    this.search = e.target.value;
+  }
+
+  _onSearchKeyDown(e) {
+    if (e.key === "Enter") this._doSearch();
+  }
+
+  _onModuleChange(e) {
+    this.moduleFilter = e.target.value;
+    this._doSearch();
+  }
+
+  _onSortChange(e) {
+    this.sort = e.target.value;
+    this._doSearch();
+  }
+
+  _onPageChange(e) {
+    this.page = e.detail.page;
+    this.refresh();
+  }
+
+  _clearTorrentFilter() {
+    this.emit("navigate", { tab: "ban-logs", torrent: "", label: "" });
+  }
+
+  _openManualBan() {
+    this.emit("open-manual-ban", { ip: "" });
   }
 
   async _unban(ip) {
@@ -117,7 +155,7 @@ export class BxlBans extends LightElement {
         method: "POST",
         body: JSON.stringify({ ip }),
       });
-      await this.load();
+      await this.refresh();
       this.emit("data-mutated");
     } catch (err) {
       alert("解封失败: " + err.message);
@@ -132,7 +170,7 @@ export class BxlBans extends LightElement {
       const res = await api("/api/bans/clear", { method: "POST" });
       alert(`已解封 ${res.cleared ?? 0} 条记录`);
       this.page = 1;
-      await this.load();
+      await this.refresh();
       this.emit("data-mutated");
     } catch (err) {
       alert("清空失败: " + err.message);
@@ -142,7 +180,6 @@ export class BxlBans extends LightElement {
   render() {
     const isActive = this.mode === "active";
     const now = Date.now();
-    const totalPages = Math.max(1, Math.ceil(this.total / (this.pageSize || 20)));
     const mods = Array.isArray(this.modules) ? this.modules : [];
 
     return html`
@@ -153,39 +190,38 @@ export class BxlBans extends LightElement {
           placeholder=${isActive
             ? "搜索 IP / 客户端 / PeerID / 规则 / 种子..."
             : "搜索历史封禁 IP / 客户端 / PeerID / 规则 / 种子..."}
-          @input=${(e) => {
-            this.search = e.target.value;
-          }}
-          @keydown=${(e) => {
-            if (e.key === "Enter") this._doSearch();
-          }}
+          @input=${this._onSearchInput}
+          @keydown=${this._onSearchKeyDown}
         />
-        <select
-          .value=${this.moduleFilter}
-          @change=${(e) => {
-            this.moduleFilter = e.target.value;
-            this._doSearch();
-          }}
-        >
-          <option value="">全部模块</option>
+        <select .value=${this.moduleFilter} @change=${this._onModuleChange}>
+          <option value="" ?selected=${this.moduleFilter === ""}>全部模块</option>
           ${mods.map(
-            (m) => html`<option value=${m} ?selected=${m === this.moduleFilter}>${m}</option>`
+            (m) =>
+              html`<option value=${m} ?selected=${m === this.moduleFilter}>${m}</option>`
           )}
         </select>
 
         ${isActive
           ? html`
-              <select
-                .value=${this.sort}
-                @change=${(e) => {
-                  this.sort = e.target.value;
-                  this._doSearch();
-                }}
-              >
-                <option value="ban_at:desc" ?selected=${this.sort === "ban_at:desc"}>最新封禁优先</option>
-                <option value="expire_at:asc" ?selected=${this.sort === "expire_at:asc"}>即将过期优先</option>
-                <option value="to_peer_traffic:desc" ?selected=${this.sort === "to_peer_traffic:desc"}>上传流量从高到低</option>
-                <option value="peer_progress:asc" ?selected=${this.sort === "peer_progress:asc"}>进度从低到高</option>
+              <select .value=${this.sort} @change=${this._onSortChange}>
+                <option value="ban_at:desc" ?selected=${this.sort === "ban_at:desc"}>
+                  最新封禁优先
+                </option>
+                <option value="expire_at:asc" ?selected=${this.sort === "expire_at:asc"}>
+                  即将过期优先
+                </option>
+                <option
+                  value="to_peer_traffic:desc"
+                  ?selected=${this.sort === "to_peer_traffic:desc"}
+                >
+                  上传流量从高到低
+                </option>
+                <option
+                  value="peer_progress:asc"
+                  ?selected=${this.sort === "peer_progress:asc"}
+                >
+                  进度从低到高
+                </option>
               </select>
             `
           : this.torrentFilter
@@ -195,8 +231,7 @@ export class BxlBans extends LightElement {
                   <button
                     type="button"
                     title="清除种子筛选"
-                    @click=${() =>
-                      this.emit("navigate", { tab: "ban-logs", torrent: "", label: "" })}
+                    @click=${this._clearTorrentFilter}
                   >
                     ×
                   </button>
@@ -204,24 +239,26 @@ export class BxlBans extends LightElement {
               `
             : nothing}
 
-        <button type="button" class="btn" @click=${() => this._doSearch()}>查询</button>
+        <button type="button" class="btn" @click=${this._doSearch}>查询</button>
         ${isActive
           ? html`
               <button
                 type="button"
                 class="btn secondary"
-                @click=${() => this.emit("open-manual-ban", { ip: "" })}
+                @click=${this._openManualBan}
               >
                 手动封禁 IP
               </button>
-              <button type="button" class="btn danger" @click=${() => this._clearAll()}>
+              <button type="button" class="btn danger" @click=${this._clearAll}>
                 清空当前封禁
               </button>
             `
           : nothing}
       </div>
 
-      ${this.error ? html`<div class="card err-text">加载失败: ${this.error}</div>` : nothing}
+      ${this._task.error
+        ? html`<div class="card err-text">加载失败: ${this._task.error}</div>`
+        : nothing}
 
       <div class="table-wrap">
         <table>
@@ -236,13 +273,13 @@ export class BxlBans extends LightElement {
             </tr>
           </thead>
           <tbody>
-            ${this.loading && this.items.length === 0
+            ${this._task.loading && this.items.length === 0
               ? html`<tr><td colspan="6" class="empty-state">加载中...</td></tr>`
               : this.items.length === 0
                 ? html`<tr><td colspan="6" class="empty-state">暂无匹配的封禁记录</td></tr>`
                 : this.items.map((r) => {
                     const rowActive = !r.unbanned && r.expire_at > now;
-                    const geo = fmtGeoShort(getCachedGeo(r.peer_ip));
+                    const geo = this._geo.short(r.peer_ip);
                     return html`
                       <tr>
                         <td>
@@ -286,7 +323,7 @@ export class BxlBans extends LightElement {
                           <div>
                             ${r.torrent_name || "-"}
                             ${r.torrent_is_private
-                              ? html`<span class="pill warn" style="margin-left:4px;">私种</span>`
+                              ? html`<span class="pill warn private-pill">私种</span>`
                               : nothing}
                           </div>
                           <div class="sub-line">
@@ -345,37 +382,13 @@ export class BxlBans extends LightElement {
         </table>
       </div>
 
-      <div class="pager">
-        <button
-          type="button"
-          class="btn secondary sm"
-          ?disabled=${this.page <= 1}
-          @click=${() => {
-            if (this.page > 1) {
-              this.page--;
-              this.load();
-            }
-          }}
-        >
-          上一页
-        </button>
-        <span class="muted">
-          第 ${this.page} / ${totalPages} 页（共 ${this.total} 条${isActive ? "生效记录" : "历史记录"}）
-        </span>
-        <button
-          type="button"
-          class="btn secondary sm"
-          ?disabled=${this.page >= totalPages}
-          @click=${() => {
-            if (this.page < totalPages) {
-              this.page++;
-              this.load();
-            }
-          }}
-        >
-          下一页
-        </button>
-      </div>
+      <bxl-pager
+        .page=${this.page}
+        .total=${this.total}
+        .pageSize=${this.pageSize}
+        .unit=${isActive ? "条生效记录" : "条历史记录"}
+        @page-change=${this._onPageChange}
+      ></bxl-pager>
     `;
   }
 }

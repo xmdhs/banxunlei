@@ -1,6 +1,8 @@
-import { html } from "../../vendor/lit.min.js";
-import { LightElement } from "../base.js";
+import { css, html } from "../../vendor/lit.min.js";
+import { BxlElement } from "../base.js";
 import { api, setToken } from "../api.js";
+import { TaskController } from "../controllers.js";
+import { baseStyles, controlStyles, layoutStyles } from "../styles.js";
 
 function splitLines(v) {
   return String(v || "")
@@ -24,9 +26,65 @@ function msToSeconds(ms, fallback) {
   return n > 0 ? Math.round(n / 1000) : fallback;
 }
 
-export class BxlConfig extends LightElement {
+export class BxlConfig extends BxlElement {
+  static styles = [
+    baseStyles,
+    layoutStyles,
+    controlStyles,
+    css`
+      .hint {
+        margin-top: 0;
+      }
+
+      .form-section {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px 16px;
+        margin-bottom: 14px;
+        background: var(--surface-subtle);
+      }
+
+      .form-section h3 {
+        margin: 0 0 12px;
+        font-size: 14px;
+        color: var(--text);
+      }
+
+      .check-row {
+        margin-bottom: 12px;
+      }
+
+      .form-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+        gap: 12px 16px;
+      }
+
+      .dual-inputs {
+        display: flex;
+        gap: 8px;
+      }
+
+      .dual-inputs input {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .json-editor {
+        width: 100%;
+        min-height: 460px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12px;
+        background: var(--surface-subtle);
+      }
+
+      .status-msg {
+        margin-top: 10px;
+      }
+    `,
+  ];
+
   static properties = {
-    refreshTick: { type: Number },
     mode: { state: true }, // "form" | "json"
     cfgObject: { state: true },
     form: { state: true },
@@ -38,7 +96,6 @@ export class BxlConfig extends LightElement {
 
   constructor() {
     super();
-    this.refreshTick = 0;
     this.mode = "form";
     this.cfgObject = null;
     this.form = this._emptyForm();
@@ -46,7 +103,13 @@ export class BxlConfig extends LightElement {
     this.msg = "";
     this.msgCls = "muted";
     this.saving = false;
-    this._reqSeq = 0;
+    this._task = new TaskController(this);
+  }
+
+  willUpdate() {
+    if (!this.hasUpdated) {
+      this.refresh();
+    }
   }
 
   _emptyForm() {
@@ -127,7 +190,8 @@ export class BxlConfig extends LightElement {
       AutoRangeIPv6Prefix: ar.IPv6Prefix ?? 48,
       AutoRangeBanHours: msToHours(ar.BanDurationMs, 168),
       AntiVampireEnabled: av.Enabled !== undefined ? !!av.Enabled : true,
-      AntiVampireXunlei: av.XunleiPreset !== undefined ? !!av.XunleiPreset : true,
+      AntiVampireXunlei:
+        av.XunleiPreset !== undefined ? !!av.XunleiPreset : true,
       AntiVampireBanHours: msToHours(av.BanDurationMs, 4),
       MultiDialEnabled: md.Enabled !== undefined ? !!md.Enabled : true,
       MultiDialMaskV4: md.SubnetMaskV4 ?? 24,
@@ -146,7 +210,9 @@ export class BxlConfig extends LightElement {
       PCBEnabled: !!pcb.Enabled,
       PCBExcessive: !!pcb.BlockExcessiveClients,
       PCBAbnormalColdStart:
-        pcb.BlockAbnormalColdStart !== undefined ? !!pcb.BlockAbnormalColdStart : true,
+        pcb.BlockAbnormalColdStart !== undefined
+          ? !!pcb.BlockAbnormalColdStart
+          : true,
       PCBFastTestPct: pcb.FastPcbTestPercentage ?? 0.1,
       PCBBanHours: msToHours(pcb.BanDurationMs, 720),
       PCBMinSize: pcb.MinimumSize ?? 50000000,
@@ -256,27 +322,21 @@ export class BxlConfig extends LightElement {
     this.form = Object.assign({}, this.form, { [key]: val });
   }
 
-  updated(changed) {
-    if (changed.has("refreshTick")) {
-      this.load();
-    }
-  }
-
-  async load() {
-    const seq = ++this._reqSeq;
-    try {
-      const cfg = await api("/api/config");
-      if (seq !== this._reqSeq) return;
-      this.cfgObject = cfg;
-      this.form = this._cfgToForm(cfg);
-      this.jsonText = JSON.stringify(cfg, null, 4);
-      this.msg = "已加载当前配置";
-      this.msgCls = "muted";
-    } catch (err) {
-      if (seq !== this._reqSeq) return;
-      this.msg = "加载失败: " + err.message;
-      this.msgCls = "err-text";
-    }
+  refresh() {
+    return this._task.run((signal) => api("/api/config", { signal }), {
+      defaultError: "加载失败",
+      onSuccess: (cfg) => {
+        this.cfgObject = cfg;
+        this.form = this._cfgToForm(cfg);
+        this.jsonText = JSON.stringify(cfg, null, 4);
+        this.msg = "已加载当前配置";
+        this.msgCls = "muted";
+      },
+      onError: (err) => {
+        this.msg = "加载失败: " + (err?.message || "未知错误");
+        this.msgCls = "err-text";
+      },
+    });
   }
 
   _setMode(mode) {
@@ -297,6 +357,10 @@ export class BxlConfig extends LightElement {
       }
     }
     this.mode = mode;
+  }
+
+  _onJsonInput(e) {
+    this.jsonText = e.target.value;
   }
 
   async _save() {
@@ -361,7 +425,7 @@ export class BxlConfig extends LightElement {
             <button
               type="button"
               class="btn secondary sm"
-              @click=${() => this.load()}
+              @click=${this.refresh}
             >
               重新加载
             </button>
@@ -369,13 +433,13 @@ export class BxlConfig extends LightElement {
               type="button"
               class="btn sm"
               ?disabled=${this.saving}
-              @click=${() => this._save()}
+              @click=${this._save}
             >
               ${this.saving ? "保存中..." : "保存并应用"}
             </button>
           </div>
         </div>
-        <p class="muted" style="margin-top:0;">
+        <p class="muted hint">
           DataDir、WebUI.Enabled、WebUI.Listen 和 WebUI.BasePath
           需直接修改配置文件并重启。WebUI.Token 不能为空。
         </p>
@@ -461,7 +525,7 @@ export class BxlConfig extends LightElement {
 
               <div class="form-section">
                 <h3>反吸血规则与 PCB 进度作弊检测</h3>
-                <div class="btn-group" style="margin-bottom:12px;">
+                <div class="btn-group check-row">
                   <label class="checkbox">
                     <input
                       type="checkbox"
@@ -613,7 +677,7 @@ export class BxlConfig extends LightElement {
 
               <div class="form-section">
                 <h3>连坐封禁 / 多拨封禁 / 空闲连接防护</h3>
-                <div class="btn-group" style="margin-bottom:12px;">
+                <div class="btn-group check-row">
                   <label class="checkbox">
                     <input
                       type="checkbox"
@@ -662,7 +726,7 @@ export class BxlConfig extends LightElement {
                 <div class="form-grid">
                   <div class="field">
                     <label>连坐 IPv4 / IPv6 前缀</label>
-                    <div style="display:flex;gap:8px;">
+                    <div class="dual-inputs">
                       <input
                         type="number"
                         min="1"
@@ -693,7 +757,7 @@ export class BxlConfig extends LightElement {
                   </div>
                   <div class="field">
                     <label>多拨 IPv4 / IPv6 子网掩码</label>
-                    <div style="display:flex;gap:8px;">
+                    <div class="dual-inputs">
                       <input
                         type="number"
                         min="1"
@@ -714,7 +778,7 @@ export class BxlConfig extends LightElement {
                   </div>
                   <div class="field">
                     <label>多拨 IPv4 / IPv6 容忍 IP 数</label>
-                    <div style="display:flex;gap:8px;">
+                    <div class="dual-inputs">
                       <input
                         type="number"
                         min="1"
@@ -748,9 +812,15 @@ export class BxlConfig extends LightElement {
                       @change=${(e) =>
                         this._setField("IdleProtectMode", Number(e.target.value))}
                     >
-                      <option value="0">0 - 按 Peer Flags 自动判断</option>
-                      <option value="1">1 - 仅保护做种任务</option>
-                      <option value="2">2 - 保护做种与下载任务</option>
+                      <option value="0" ?selected=${Number(f.IdleProtectMode) === 0}>
+                        0 - 按 Peer Flags 自动判断
+                      </option>
+                      <option value="1" ?selected=${Number(f.IdleProtectMode) === 1}>
+                        1 - 仅保护做种任务
+                      </option>
+                      <option value="2" ?selected=${Number(f.IdleProtectMode) === 2}>
+                        2 - 保护做种与下载任务
+                      </option>
                     </select>
                   </div>
                   <div class="field">
@@ -778,7 +848,8 @@ export class BxlConfig extends LightElement {
                       type="number"
                       min="1"
                       .value=${String(f.IdleBanMinutes)}
-                      @input=${(e) => this._setField("IdleBanMinutes", e.target.value)}
+                      @input=${(e) =>
+                        this._setField("IdleBanMinutes", e.target.value)}
                     />
                   </div>
                 </div>
@@ -786,7 +857,7 @@ export class BxlConfig extends LightElement {
 
               <div class="form-section">
                 <h3>BTN 协同网络</h3>
-                <div class="btn-group" style="margin-bottom:12px;">
+                <div class="btn-group check-row">
                   <label class="checkbox">
                     <input
                       type="checkbox"
@@ -835,17 +906,15 @@ export class BxlConfig extends LightElement {
           : html`
               <div>
                 <textarea
-                  id="cfg-editor"
+                  class="json-editor"
                   spellcheck="false"
                   .value=${this.jsonText}
-                  @input=${(e) => {
-                    this.jsonText = e.target.value;
-                  }}
+                  @input=${this._onJsonInput}
                 ></textarea>
               </div>
             `}
 
-        <div class=${this.msgCls} style="margin-top:10px;">${this.msg}</div>
+        <div class="${this.msgCls} status-msg">${this.msg}</div>
       </div>
     `;
   }

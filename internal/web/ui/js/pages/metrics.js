@@ -1,11 +1,117 @@
-import { html, svg, nothing } from "../../vendor/lit.min.js";
-import { LightElement } from "../base.js";
-import { api, fetchMissingGeo, getCachedGeo } from "../api.js";
-import { CHART_COLORS, fmtBytes, fmtGeoShort, fmtTime } from "../format.js";
+import { css, html, nothing, svg } from "../../vendor/lit.min.js";
+import { BxlElement } from "../base.js";
+import { api } from "../api.js";
+import { GeoController, TaskController } from "../controllers.js";
+import { CHART_COLORS, fmtBytes, fmtTime } from "../format.js";
+import {
+  baseStyles,
+  controlStyles,
+  layoutStyles,
+  tableStyles,
+} from "../styles.js";
+import "../components/pager.js";
 
-export class BxlMetrics extends LightElement {
+export class BxlMetrics extends BxlElement {
+  static styles = [
+    baseStyles,
+    layoutStyles,
+    controlStyles,
+    tableStyles,
+    css`
+      .chart-box {
+        width: 100%;
+        min-height: 220px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .chart-box svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+
+      .donut-svg {
+        max-width: 190px;
+      }
+
+      .legend-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 10px;
+        font-size: 12px;
+      }
+
+      .legend-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .legend-left {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .legend-swatch {
+        width: 10px;
+        height: 10px;
+        border-radius: 2px;
+        flex-shrink: 0;
+      }
+
+      .bar-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .bar-row {
+        display: grid;
+        grid-template-columns: minmax(110px, 160px) 1fr 48px;
+        align-items: center;
+        gap: 10px;
+        font-size: 12px;
+      }
+
+      .bar-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--text);
+      }
+
+      .bar-track {
+        height: 10px;
+        background: #f1f5f9;
+        border-radius: 999px;
+        overflow: hidden;
+      }
+
+      .bar-fill {
+        height: 100%;
+        background: var(--accent);
+        border-radius: 999px;
+      }
+
+      .bar-val {
+        text-align: right;
+        font-weight: 600;
+        color: var(--text-secondary);
+      }
+
+      .rank-search {
+        width: 220px;
+      }
+    `,
+  ];
+
   static properties = {
-    refreshTick: { type: Number },
     days: { state: true },
     chartData: { state: true },
     rankSearch: { state: true },
@@ -13,13 +119,10 @@ export class BxlMetrics extends LightElement {
     rankTotal: { state: true },
     rankPageSize: { state: true },
     ranks: { state: true },
-    loadingRanks: { state: true },
-    error: { state: true },
   };
 
   constructor() {
     super();
-    this.refreshTick = 0;
     this.days = 7;
     this.chartData = null;
     this.rankSearch = "";
@@ -27,62 +130,74 @@ export class BxlMetrics extends LightElement {
     this.rankTotal = 0;
     this.rankPageSize = 20;
     this.ranks = [];
-    this.loadingRanks = false;
-    this.error = "";
-    this._chartSeq = 0;
-    this._rankSeq = 0;
+    this._chartTask = new TaskController(this);
+    this._rankTask = new TaskController(this);
+    this._geo = new GeoController(this);
   }
 
-  updated(changed) {
-    if (changed.has("refreshTick")) {
-      this.loadAll();
+  willUpdate() {
+    if (!this.hasUpdated) {
+      this.refresh();
     }
   }
 
-  async loadAll() {
-    await Promise.all([this.loadCharts(), this.loadRanks()]);
+  refresh() {
+    return Promise.all([this.loadCharts(), this.loadRanks()]);
   }
 
-  async loadCharts() {
-    const seq = ++this._chartSeq;
-    try {
-      const data = await api(`/api/stats/charts?days=${this.days}`);
-      if (seq !== this._chartSeq) return;
-      this.chartData = data;
-      this.error = "";
-    } catch (err) {
-      if (seq !== this._chartSeq) return;
-      this.error = err.message || "加载统计图表失败";
-    }
+  loadCharts() {
+    return this._chartTask.run(
+      (signal) => api(`/api/stats/charts?days=${this.days}`, { signal }),
+      {
+        defaultError: "加载统计图表失败",
+        silentLoading: Boolean(this.chartData),
+        onSuccess: (data) => {
+          this.chartData = data;
+        },
+      }
+    );
   }
 
-  async loadRanks() {
-    const seq = ++this._rankSeq;
-    this.loadingRanks = true;
+  loadRanks() {
     const q = encodeURIComponent(this.rankSearch.trim());
-    try {
-      const data = await api(
-        `/api/stats/ranks?q=${q}&page=${this.rankPage}&pageSize=20`
-      );
-      if (seq !== this._rankSeq) return;
-      this.ranks = data.items || [];
-      this.rankTotal = data.total || 0;
-      this.rankPageSize = data.pageSize || 20;
-      this.loadingRanks = false;
-      const ips = this.ranks.map((r) => r.ip);
-      fetchMissingGeo(ips).then((updated) => {
-        if (updated && seq === this._rankSeq) this.requestUpdate();
-      });
-    } catch (err) {
-      if (seq !== this._rankSeq) return;
-      this.loadingRanks = false;
-      this.error = err.message || "加载封禁排行失败";
-    }
+    return this._rankTask.run(
+      (signal) =>
+        api(`/api/stats/ranks?q=${q}&page=${this.rankPage}&pageSize=20`, {
+          signal,
+        }),
+      {
+        defaultError: "加载封禁排行失败",
+        onSuccess: (data) => {
+          this.ranks = data.items || [];
+          this.rankTotal = data.total || 0;
+          this.rankPageSize = data.pageSize || 20;
+          this._geo.ensure(this.ranks.map((r) => r.ip));
+        },
+      }
+    );
   }
 
   _setDays(d) {
     this.days = d;
     this.loadCharts();
+  }
+
+  _doRankSearch() {
+    this.rankPage = 1;
+    this.loadRanks();
+  }
+
+  _onRankSearchInput(e) {
+    this.rankSearch = e.target.value;
+  }
+
+  _onRankSearchKeyDown(e) {
+    if (e.key === "Enter") this._doRankSearch();
+  }
+
+  _onRankPageChange(e) {
+    this.rankPage = e.detail.page;
+    this.loadRanks();
   }
 
   _renderDailyChart(daily) {
@@ -174,7 +289,7 @@ export class BxlMetrics extends LightElement {
     });
 
     return html`
-      <svg viewBox="0 0 180 180" style="max-width:190px;">
+      <svg class="donut-svg" viewBox="0 0 180 180">
         ${svg`
           ${segments.map(
             (s) => svg`
@@ -207,9 +322,8 @@ export class BxlMetrics extends LightElement {
     const dailyTotal = daily.reduce((s, d) => s + (d.count || 0), 0);
     const modTotal = modules.reduce((s, m) => s + (m.count || 0), 0);
     const maxClient = Math.max(1, ...clients.map((c) => c.count || 0));
-
-    const totalPages = Math.max(1, Math.ceil(this.rankTotal / (this.rankPageSize || 20)));
     const baseRank = (this.rankPage - 1) * (this.rankPageSize || 20);
+    const errorMsg = this._chartTask.error || this._rankTask.error;
 
     return html`
       <div class="toolbar">
@@ -229,7 +343,9 @@ export class BxlMetrics extends LightElement {
         </div>
       </div>
 
-      ${this.error ? html`<div class="card err-text">加载失败: ${this.error}</div>` : nothing}
+      ${errorMsg
+        ? html`<div class="card err-text">加载失败: ${errorMsg}</div>`
+        : nothing}
 
       <div class="grid-2">
         <div class="card">
@@ -297,32 +413,18 @@ export class BxlMetrics extends LightElement {
           <div class="btn-group">
             <input
               type="search"
-              style="width:220px;"
+              class="rank-search"
               .value=${this.rankSearch}
               placeholder="筛选 IP / 客户端 / 模块..."
-              @input=${(e) => {
-                this.rankSearch = e.target.value;
-              }}
-              @keydown=${(e) => {
-                if (e.key === "Enter") {
-                  this.rankPage = 1;
-                  this.loadRanks();
-                }
-              }}
+              @input=${this._onRankSearchInput}
+              @keydown=${this._onRankSearchKeyDown}
             />
-            <button
-              type="button"
-              class="btn sm"
-              @click=${() => {
-                this.rankPage = 1;
-                this.loadRanks();
-              }}
-            >
+            <button type="button" class="btn sm" @click=${this._doRankSearch}>
               查询
             </button>
           </div>
         </div>
-        <div class="table-wrap" style="box-shadow:none;">
+        <div class="table-wrap flat">
           <table>
             <thead>
               <tr>
@@ -336,12 +438,12 @@ export class BxlMetrics extends LightElement {
               </tr>
             </thead>
             <tbody>
-              ${this.loadingRanks && this.ranks.length === 0
+              ${this._rankTask.loading && this.ranks.length === 0
                 ? html`<tr><td colspan="7" class="empty-state">加载中...</td></tr>`
                 : this.ranks.length === 0
                   ? html`<tr><td colspan="7" class="empty-state">暂无封禁排行数据</td></tr>`
                   : this.ranks.map((r, i) => {
-                      const geo = fmtGeoShort(getCachedGeo(r.ip));
+                      const geo = this._geo.short(r.ip);
                       return html`
                         <tr>
                           <td><strong>#${baseRank + i + 1}</strong></td>
@@ -372,37 +474,13 @@ export class BxlMetrics extends LightElement {
             </tbody>
           </table>
         </div>
-        <div class="pager">
-          <button
-            type="button"
-            class="btn secondary sm"
-            ?disabled=${this.rankPage <= 1}
-            @click=${() => {
-              if (this.rankPage > 1) {
-                this.rankPage--;
-                this.loadRanks();
-              }
-            }}
-          >
-            上一页
-          </button>
-          <span class="muted">
-            第 ${this.rankPage} / ${totalPages} 页（共 ${this.rankTotal} 个 IP）
-          </span>
-          <button
-            type="button"
-            class="btn secondary sm"
-            ?disabled=${this.rankPage >= totalPages}
-            @click=${() => {
-              if (this.rankPage < totalPages) {
-                this.rankPage++;
-                this.loadRanks();
-              }
-            }}
-          >
-            下一页
-          </button>
-        </div>
+        <bxl-pager
+          .page=${this.rankPage}
+          .total=${this.rankTotal}
+          .pageSize=${this.rankPageSize}
+          unit="个 IP"
+          @page-change=${this._onRankPageChange}
+        ></bxl-pager>
       </div>
     `;
   }

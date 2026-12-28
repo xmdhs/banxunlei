@@ -1,7 +1,16 @@
-import { html, nothing } from "../../vendor/lit.min.js";
-import { LightElement } from "../base.js";
+import { css, html, nothing } from "../../vendor/lit.min.js";
+import { BxlElement } from "../base.js";
 import { api } from "../api.js";
+import { TaskController } from "../controllers.js";
 import { fmtBytes, fmtDurationMs, fmtPct, fmtTime } from "../format.js";
+import {
+  baseStyles,
+  controlStyles,
+  layoutStyles,
+  tableStyles,
+} from "../styles.js";
+import "../components/modal.js";
+import "../components/pager.js";
 
 const PAGE_SIZE = 20;
 
@@ -17,12 +26,65 @@ const STATUS_FILTERS = [
   { key: "err", label: "仅失败" },
 ];
 
-export class BxlBtnReport extends LightElement {
+export class BxlBtnReport extends BxlElement {
+  static styles = [
+    baseStyles,
+    layoutStyles,
+    controlStyles,
+    tableStyles,
+    css`
+      .detail-kv {
+        margin-bottom: 12px;
+      }
+
+      .duration-text {
+        margin-left: 6px;
+      }
+
+      .truncate-note {
+        margin: 0 0 8px;
+      }
+
+      .records-table {
+        margin-top: 12px;
+      }
+
+      .col-id {
+        width: 64px;
+      }
+
+      .col-time {
+        width: 170px;
+      }
+
+      .col-type {
+        width: 120px;
+      }
+
+      .col-status {
+        width: 88px;
+      }
+
+      .col-count {
+        width: 80px;
+      }
+
+      .col-dur {
+        width: 90px;
+      }
+
+      .col-action {
+        width: 88px;
+      }
+
+      .msg-cell {
+        word-break: break-word;
+      }
+    `,
+  ];
+
   static properties = {
-    refreshTick: { type: Number },
     data: { state: true },
-    loading: { state: true },
-    error: { state: true },
     typeFilter: { state: true },
     statusFilter: { state: true },
     page: { state: true },
@@ -31,51 +93,67 @@ export class BxlBtnReport extends LightElement {
 
   constructor() {
     super();
-    this.refreshTick = 0;
     this.data = null;
-    this.loading = true;
-    this.error = "";
     this.typeFilter = "all";
     this.statusFilter = "all";
     this.page = 1;
     this.detailRecord = null;
-    this._reqSeq = 0;
-    this._onKeyDown = (e) => {
-      if (e.key === "Escape" && this.detailRecord) {
-        this.detailRecord = null;
+    this._countByType = { all: 0, submit_bans: 0, submit_swarm: 0 };
+    this._filteredRecords = [];
+    this._task = new TaskController(this, { initialLoading: true });
+  }
+
+  willUpdate(changed) {
+    if (!this.hasUpdated) {
+      this.refresh();
+    }
+    if (changed.has("data")) {
+      const allRecords = Array.isArray(this.data?.records) ? this.data.records : [];
+      const counts = { all: allRecords.length, submit_bans: 0, submit_swarm: 0 };
+      for (const r of allRecords) {
+        if (r.type === "submit_bans") counts.submit_bans++;
+        else if (r.type === "submit_swarm") counts.submit_swarm++;
       }
-    };
-  }
-
-  connectedCallback() {
-    super.connectedCallback();
-    window.addEventListener("keydown", this._onKeyDown);
-  }
-
-  disconnectedCallback() {
-    super.disconnectedCallback();
-    window.removeEventListener("keydown", this._onKeyDown);
-  }
-
-  updated(changed) {
-    if (changed.has("refreshTick")) {
-      this.load();
+      this._countByType = counts;
+    }
+    if (
+      changed.has("data") ||
+      changed.has("typeFilter") ||
+      changed.has("statusFilter")
+    ) {
+      const allRecords = Array.isArray(this.data?.records) ? this.data.records : [];
+      this._filteredRecords = allRecords.filter((r) => {
+        if (this.typeFilter !== "all" && r.type !== this.typeFilter) return false;
+        if (this.statusFilter === "ok" && !r.success) return false;
+        if (this.statusFilter === "err" && r.success) return false;
+        return true;
+      });
     }
   }
 
-  async load() {
-    const seq = ++this._reqSeq;
-    try {
-      const res = await api("/api/btn/report-status");
-      if (seq !== this._reqSeq) return;
-      this.data = res;
-      this.loading = false;
-      this.error = "";
-    } catch (err) {
-      if (seq !== this._reqSeq) return;
-      this.loading = false;
-      this.error = err.message || "加载上报状态失败";
-    }
+  refresh() {
+    return this._task.run(
+      (signal) => api("/api/btn/report-status", { signal }),
+      {
+        defaultError: "加载上报状态失败",
+        silentLoading: Boolean(this.data),
+        onSuccess: (res) => {
+          this.data = res;
+        },
+      }
+    );
+  }
+
+  _closeDetail() {
+    this.detailRecord = null;
+  }
+
+  _goToConfig() {
+    this.emit("navigate", { tab: "config" });
+  }
+
+  _onPageChange(e) {
+    this.page = e.detail.page;
   }
 
   _channelPill(d, ch) {
@@ -98,7 +176,8 @@ export class BxlBtnReport extends LightElement {
   }
 
   _renderChannelCard(title, d, ch, isBans) {
-    const intervalText = ch.negotiated && ch.interval_ms > 0 ? fmtDurationMs(ch.interval_ms) : "-";
+    const intervalText =
+      ch.negotiated && ch.interval_ms > 0 ? fmtDurationMs(ch.interval_ms) : "-";
     const powText = ch.negotiated ? (ch.pow_captcha ? "需要" : "不需要") : "-";
     return html`
       <div class="card">
@@ -144,7 +223,9 @@ export class BxlBtnReport extends LightElement {
             <span class="k">最近一次检查</span>
             <span class="v">
               <div>${fmtTime(ch.last_update_at)}</div>
-              <div class="sub-line ${ch.last_update_at > 0 && !ch.last_success ? "err-text" : ""}">
+              <div
+                class="sub-line ${ch.last_update_at > 0 && !ch.last_success ? "err-text" : ""}"
+              >
                 ${ch.last_message || "-"}
               </div>
             </span>
@@ -166,132 +247,124 @@ export class BxlBtnReport extends LightElement {
 
   _renderDetailModal() {
     const r = this.detailRecord;
-    if (!r) return nothing;
-    const items = r.items || [];
-    const isBans = r.type === "submit_bans";
-    const truncated = r.count > items.length;
+    const items = r?.items || [];
+    const isBans = r?.type === "submit_bans";
+    const truncated = r ? r.count > items.length : false;
+    const heading = r
+      ? `上报批次明细 #${r.id} · ${isBans ? "封禁上报" : "Swarm 上报"}`
+      : "";
 
     return html`
-      <div
-        class="modal"
-        @click=${(e) => {
-          if (e.target === e.currentTarget) this.detailRecord = null;
-        }}
+      <bxl-modal
+        ?open=${Boolean(r)}
+        wide
+        .heading=${heading}
+        @close=${this._closeDetail}
       >
-        <div class="modal-card wide">
-          <div class="modal-head">
-            <h3>
-              上报批次明细 #${r.id} · ${isBans ? "封禁上报" : "Swarm 上报"}
-            </h3>
-            <button
-              type="button"
-              class="btn secondary sm"
-              @click=${() => {
-                this.detailRecord = null;
-              }}
-            >
-              关闭
-            </button>
-          </div>
+        ${r
+          ? html`
+              <div class="kv-list detail-kv">
+                <div>
+                  <span class="k">上报时间</span>
+                  <span class="v">${fmtTime(r.time)}</span>
+                </div>
+                <div>
+                  <span class="k">结果 / 耗时</span>
+                  <span class="v">
+                    ${r.success
+                      ? html`<span class="pill ok">成功</span>`
+                      : html`<span class="pill err">失败</span>`}
+                    <span class="muted duration-text">${r.duration_ms ?? 0} ms</span>
+                  </span>
+                </div>
+                <div>
+                  <span class="k">本批条数${isBans && r.cursor ? " / 游标" : ""}</span>
+                  <span class="v">
+                    ${r.count ?? 0} 条${isBans && r.cursor ? ` · cursor ${r.cursor}` : ""}
+                  </span>
+                </div>
+                <div>
+                  <span class="k">摘要 / 错误信息</span>
+                  <span class="v ${r.success ? "" : "err-text"}">${r.message || "-"}</span>
+                </div>
+              </div>
 
-          <div class="kv-list" style="margin-bottom:12px;">
-            <div>
-              <span class="k">上报时间</span>
-              <span class="v">${fmtTime(r.time)}</span>
-            </div>
-            <div>
-              <span class="k">结果 / 耗时</span>
-              <span class="v">
-                ${r.success
-                  ? html`<span class="pill ok">成功</span>`
-                  : html`<span class="pill err">失败</span>`}
-                <span class="muted" style="margin-left:6px;">${r.duration_ms ?? 0} ms</span>
-              </span>
-            </div>
-            <div>
-              <span class="k">本批条数${isBans && r.cursor ? " / 游标" : ""}</span>
-              <span class="v">
-                ${r.count ?? 0} 条${isBans && r.cursor ? ` · cursor ${r.cursor}` : ""}
-              </span>
-            </div>
-            <div>
-              <span class="k">摘要 / 错误信息</span>
-              <span class="v ${r.success ? "" : "err-text"}">${r.message || "-"}</span>
-            </div>
-          </div>
+              ${truncated
+                ? html`<p class="muted truncate-note">
+                    内存中仅保留该批次前 ${items.length} 条明细（本批共 ${r.count} 条）。
+                  </p>`
+                : nothing}
 
-          ${truncated
-            ? html`<p class="muted" style="margin:0 0 8px;">
-                内存中仅保留该批次前 ${items.length} 条明细（本批共 ${r.count} 条）。
-              </p>`
-            : nothing}
-
-          <div class="table-wrap" style="box-shadow:none;">
-            <table>
-              <thead>
-                <tr>
-                  <th>IP:端口</th>
-                  <th>客户端 / PeerID</th>
-                  ${isBans ? html`<th>模块 / 规则</th>` : nothing}
-                  <th>进度</th>
-                  <th>${isBans ? "流量 (↑ / ↓)" : "增量流量 (↑ / ↓)"}</th>
-                  <th>种子属性</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${items.length === 0
-                  ? html`
-                      <tr>
-                        <td colspan=${isBans ? 6 : 5} class="empty-state">
-                          该次记录未附带条目明细
-                        </td>
-                      </tr>
-                    `
-                  : items.map(
-                      (it) => html`
-                        <tr>
-                          <td>
-                            <button
-                              type="button"
-                              class="ip-link"
-                              @click=${() => {
-                                this.detailRecord = null;
-                                this.emit("navigate", { tab: "ip-lookup", ip: it.peer_ip });
-                              }}
-                            >
-                              ${it.peer_ip}:${it.peer_port || 0}
-                            </button>
-                          </td>
-                          <td>
-                            <div>${it.peer_client_name || "-"}</div>
-                            <div class="sub-line"><code>${it.peer_id || "-"}</code></div>
-                          </td>
-                          ${isBans
-                            ? html`
-                                <td>
-                                  <div>${it.module || "-"}</div>
-                                  <div class="sub-line"><code>${it.rule || "-"}</code></div>
-                                </td>
-                              `
-                            : nothing}
-                          <td>${fmtPct(it.peer_progress)}</td>
-                          <td>
-                            <div>↑ ${fmtBytes(it.to_peer_traffic)}</div>
-                            <div class="sub-line">↓ ${fmtBytes(it.from_peer_traffic)}</div>
-                          </td>
-                          <td>
-                            ${it.torrent_is_private
-                              ? html`<span class="pill warn">私种</span>`
-                              : html`<span class="pill">公开</span>`}
-                          </td>
-                        </tr>
-                      `
-                    )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
+              <div class="table-wrap flat">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>IP:端口</th>
+                      <th>客户端 / PeerID</th>
+                      ${isBans ? html`<th>模块 / 规则</th>` : nothing}
+                      <th>进度</th>
+                      <th>${isBans ? "流量 (↑ / ↓)" : "增量流量 (↑ / ↓)"}</th>
+                      <th>种子属性</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${items.length === 0
+                      ? html`
+                          <tr>
+                            <td colspan=${isBans ? 6 : 5} class="empty-state">
+                              该次记录未附带条目明细
+                            </td>
+                          </tr>
+                        `
+                      : items.map(
+                          (it) => html`
+                            <tr>
+                              <td>
+                                <button
+                                  type="button"
+                                  class="ip-link"
+                                  @click=${() => {
+                                    this.detailRecord = null;
+                                    this.emit("navigate", {
+                                      tab: "ip-lookup",
+                                      ip: it.peer_ip,
+                                    });
+                                  }}
+                                >
+                                  ${it.peer_ip}:${it.peer_port || 0}
+                                </button>
+                              </td>
+                              <td>
+                                <div>${it.peer_client_name || "-"}</div>
+                                <div class="sub-line"><code>${it.peer_id || "-"}</code></div>
+                              </td>
+                              ${isBans
+                                ? html`
+                                    <td>
+                                      <div>${it.module || "-"}</div>
+                                      <div class="sub-line"><code>${it.rule || "-"}</code></div>
+                                    </td>
+                                  `
+                                : nothing}
+                              <td>${fmtPct(it.peer_progress)}</td>
+                              <td>
+                                <div>↑ ${fmtBytes(it.to_peer_traffic)}</div>
+                                <div class="sub-line">↓ ${fmtBytes(it.from_peer_traffic)}</div>
+                              </td>
+                              <td>
+                                ${it.torrent_is_private
+                                  ? html`<span class="pill warn">私种</span>`
+                                  : html`<span class="pill">公开</span>`}
+                              </td>
+                            </tr>
+                          `
+                        )}
+                  </tbody>
+                </table>
+              </div>
+            `
+          : nothing}
+      </bxl-modal>
     `;
   }
 
@@ -299,33 +372,16 @@ export class BxlBtnReport extends LightElement {
     const d = this.data || {};
     const bans = d.bans || {};
     const swarm = d.swarm || {};
-    const allRecords = Array.isArray(d.records) ? d.records : [];
-
-    const countByType = {
-      all: allRecords.length,
-      submit_bans: 0,
-      submit_swarm: 0,
-    };
-    for (const r of allRecords) {
-      if (r.type === "submit_bans") countByType.submit_bans++;
-      else if (r.type === "submit_swarm") countByType.submit_swarm++;
-    }
-
-    const filtered = allRecords.filter((r) => {
-      if (this.typeFilter !== "all" && r.type !== this.typeFilter) return false;
-      if (this.statusFilter === "ok" && !r.success) return false;
-      if (this.statusFilter === "err" && r.success) return false;
-      return true;
-    });
-
+    const countByType = this._countByType;
+    const filtered = this._filteredRecords;
     const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     const currentPage = Math.min(this.page, totalPages);
     const startIdx = (currentPage - 1) * PAGE_SIZE;
     const pageRecords = filtered.slice(startIdx, startIdx + PAGE_SIZE);
 
     return html`
-      ${this.error
-        ? html`<div class="card err-text">加载失败: ${this.error}</div>`
+      ${this._task.error
+        ? html`<div class="card err-text">加载失败: ${this._task.error}</div>`
         : nothing}
 
       <div class="kpi-grid">
@@ -367,7 +423,7 @@ export class BxlBtnReport extends LightElement {
           <button
             type="button"
             class="btn secondary sm"
-            @click=${() => this.emit("navigate", { tab: "config" })}
+            @click=${this._goToConfig}
           >
             前往设置
           </button>
@@ -452,28 +508,28 @@ export class BxlBtnReport extends LightElement {
           </div>
         </div>
 
-        <div class="table-wrap" style="box-shadow:none; margin-top:12px;">
+        <div class="table-wrap flat records-table">
           <table>
             <thead>
               <tr>
-                <th style="width:64px;">#</th>
-                <th style="width:170px;">时间</th>
-                <th style="width:120px;">类型</th>
-                <th style="width:88px;">结果</th>
-                <th style="width:80px;">条数</th>
-                <th style="width:90px;">耗时</th>
+                <th class="col-id">#</th>
+                <th class="col-time">时间</th>
+                <th class="col-type">类型</th>
+                <th class="col-status">结果</th>
+                <th class="col-count">条数</th>
+                <th class="col-dur">耗时</th>
                 <th>摘要 / 错误信息</th>
-                <th style="width:88px;">操作</th>
+                <th class="col-action">操作</th>
               </tr>
             </thead>
             <tbody>
-              ${this.loading && !this.data
+              ${this._task.loading && !this.data
                 ? html`<tr><td colspan="8" class="empty-state">加载中...</td></tr>`
                 : pageRecords.length === 0
                   ? html`
                       <tr>
                         <td colspan="8" class="empty-state">
-                          ${allRecords.length === 0
+                          ${countByType.all === 0
                             ? "本次运行尚无上报记录"
                             : "当前筛选条件下暂无上报记录"}
                         </td>
@@ -492,10 +548,7 @@ export class BxlBtnReport extends LightElement {
                           </td>
                           <td><strong>${rec.count ?? 0}</strong></td>
                           <td class="muted">${rec.duration_ms ?? 0} ms</td>
-                          <td
-                            class=${rec.success ? "" : "err-text"}
-                            style="word-break:break-word;"
-                          >
+                          <td class="msg-cell ${rec.success ? "" : "err-text"}">
                             ${rec.message || "-"}
                           </td>
                           <td>
@@ -520,31 +573,13 @@ export class BxlBtnReport extends LightElement {
           </table>
         </div>
 
-        <div class="pager">
-          <button
-            type="button"
-            class="btn secondary sm"
-            ?disabled=${currentPage <= 1}
-            @click=${() => {
-              if (currentPage > 1) this.page = currentPage - 1;
-            }}
-          >
-            上一页
-          </button>
-          <span class="muted">
-            第 ${currentPage} / ${totalPages} 页 (共 ${filtered.length} 条)
-          </span>
-          <button
-            type="button"
-            class="btn secondary sm"
-            ?disabled=${currentPage >= totalPages}
-            @click=${() => {
-              if (currentPage < totalPages) this.page = currentPage + 1;
-            }}
-          >
-            下一页
-          </button>
-        </div>
+        <bxl-pager
+          .page=${currentPage}
+          .total=${filtered.length}
+          .pageSize=${PAGE_SIZE}
+          unit="条"
+          @page-change=${this._onPageChange}
+        ></bxl-pager>
       </div>
 
       ${this._renderDetailModal()}

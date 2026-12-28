@@ -1,6 +1,7 @@
-import { html, nothing } from "../../vendor/lit.min.js";
-import { LightElement } from "../base.js";
+import { css, html, nothing } from "../../vendor/lit.min.js";
+import { BxlElement } from "../base.js";
 import { api, setCachedGeo } from "../api.js";
+import { TaskController } from "../controllers.js";
 import {
   censysURL,
   fmtBytes,
@@ -10,26 +11,187 @@ import {
   safeHexColor,
   threatbookURL,
 } from "../format.js";
+import {
+  baseStyles,
+  controlStyles,
+  layoutStyles,
+  tableStyles,
+} from "../styles.js";
+import "../components/modal.js";
 
 const INLINE_RECORD_LIMIT = 8;
 
-export class BxlIpLookup extends LightElement {
+function extractBTNInfo(rawInfo) {
+  if (!rawInfo || typeof rawInfo !== "object") return null;
+  if (rawInfo.lookup && rawInfo.lookup.activity) return rawInfo.lookup.activity;
+  if (
+    rawInfo.data &&
+    typeof rawInfo.data === "object" &&
+    !Array.isArray(rawInfo.data)
+  ) {
+    return rawInfo.data;
+  }
+  return rawInfo;
+}
+
+export class BxlIpLookup extends BxlElement {
+  static styles = [
+    baseStyles,
+    layoutStyles,
+    controlStyles,
+    tableStyles,
+    css`
+      .section-gap {
+        margin-top: 16px;
+      }
+
+      .nowrap {
+        white-space: nowrap;
+      }
+
+      .btn-profile {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .btn-label-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+
+      .btn-label-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--surface-subtle);
+        border: 1px solid var(--border);
+        color: var(--text);
+      }
+
+      .btn-label-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        background: #64748b;
+      }
+
+      .btn-label-meta {
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .btn-summary-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+        gap: 8px;
+      }
+
+      .btn-stat-card {
+        background: var(--surface-subtle);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px 12px;
+      }
+
+      .btn-stat-label {
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .btn-stat-val {
+        font-size: 18px;
+        font-weight: 700;
+        color: var(--text);
+        margin-top: 2px;
+      }
+
+      .btn-stat-sub {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+
+      .btn-records-wrap {
+        overflow-x: auto;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+
+      .btn-records-wrap table {
+        font-size: 12px;
+      }
+
+      .btn-records-wrap th,
+      .btn-records-wrap td {
+        padding: 7px 9px;
+      }
+
+      .btn-raw-details {
+        margin-top: 4px;
+      }
+
+      .btn-raw-details summary {
+        cursor: pointer;
+        font-size: 12px;
+        color: var(--muted);
+        user-select: none;
+        margin-bottom: 6px;
+      }
+
+      .comment-item {
+        border-top: 1px solid var(--border);
+        padding: 10px 0;
+      }
+
+      .comment-item:first-child {
+        border-top: none;
+        padding-top: 0;
+      }
+
+      .comment-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .comment-tag {
+        margin-left: 6px;
+      }
+
+      .comment-time {
+        margin-left: 8px;
+      }
+
+      .comment-body {
+        margin-top: 4px;
+      }
+
+      .comment-form {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 12px;
+      }
+    `,
+  ];
+
   static properties = {
     ip: { type: String },
-    refreshTick: { type: Number },
     inputIP: { state: true },
     geoState: { state: true },
     localData: { state: true },
-    localError: { state: true },
-    localLoading: { state: true },
     btnData: { state: true },
-    btnError: { state: true },
-    btnLoading: { state: true },
     btnSubtab: { state: true },
     modalKind: { state: true }, // "" | "bans" | "swarms"
     comments: { state: true },
-    commentsError: { state: true },
-    commentsLoading: { state: true },
     commentTag: { state: true },
     commentText: { state: true },
     submittingComment: { state: true },
@@ -38,38 +200,138 @@ export class BxlIpLookup extends LightElement {
   constructor() {
     super();
     this.ip = "";
-    this.refreshTick = 0;
     this.inputIP = "";
     this.geoState = { status: "idle", data: null, error: "" };
     this.localData = null;
-    this.localError = "";
-    this.localLoading = false;
     this.btnData = null;
-    this.btnError = "";
-    this.btnLoading = false;
     this.btnSubtab = "bans";
     this.modalKind = "";
     this.comments = [];
-    this.commentsError = "";
-    this.commentsLoading = false;
     this.commentTag = "";
     this.commentText = "";
     this.submittingComment = false;
-    this._reqSeq = 0;
+
+    this._btnInfo = null;
+    this._btnRawJSON = "";
+    this._geoTask = new TaskController(this);
+    this._localTask = new TaskController(this);
+    this._btnTask = new TaskController(this);
+    this._commentsTask = new TaskController(this);
   }
 
-  updated(changed) {
+  willUpdate(changed) {
     if (changed.has("ip")) {
       this.inputIP = this.ip || "";
       this.modalKind = "";
       if (this.ip) {
-        this.load(this.ip);
+        this.refresh();
+      } else {
+        this._clearResults();
       }
-      return;
+    } else if (!this.hasUpdated && this.ip) {
+      this.inputIP = this.ip;
+      this.refresh();
     }
-    if (changed.has("refreshTick") && this.ip) {
-      this.load(this.ip);
+
+    if (changed.has("btnData")) {
+      this._btnInfo = extractBTNInfo(this.btnData);
+      this._btnRawJSON = this.btnData
+        ? JSON.stringify(this.btnData, null, 2)
+        : "";
     }
+  }
+
+  _clearResults() {
+    this._geoTask.reset();
+    this._localTask.reset();
+    this._btnTask.reset();
+    this._commentsTask.reset();
+    this.geoState = { status: "idle", data: null, error: "" };
+    this.localData = null;
+    this.btnData = null;
+    this.comments = [];
+    this.modalKind = "";
+  }
+
+  refresh() {
+    const ip = String(this.ip || "").trim();
+    if (!ip) return;
+
+    this.geoState = { status: "loading", data: null, error: "" };
+    this.localData = null;
+    this.btnData = null;
+    this.comments = [];
+
+    // 1. GeoIP
+    this._geoTask.run(
+      (signal) => api(`/api/geoip?ip=${encodeURIComponent(ip)}`, { signal }),
+      {
+        onSuccess: (g) => {
+          setCachedGeo(ip, g);
+          if (g.error) {
+            this.geoState = { status: "warn", data: null, error: g.error };
+          } else {
+            this.geoState = { status: "ok", data: g, error: "" };
+          }
+        },
+        onError: (err) => {
+          this.geoState = {
+            status: "err",
+            data: null,
+            error: err?.message || "查询失败",
+          };
+        },
+      }
+    );
+
+    // 2. Local history
+    this._localTask.run(
+      (signal) => api(`/api/ip/history?ip=${encodeURIComponent(ip)}`, { signal }),
+      {
+        defaultError: "查询本地记录失败",
+        onSuccess: (local) => {
+          this.localData = local;
+        },
+      }
+    );
+
+    // 3. BTN IP profile
+    this._btnTask.run(
+      (signal) => api(`/api/btn/ip?ip=${encodeURIComponent(ip)}`, { signal }),
+      {
+        defaultError: "查询 BTN 档案失败",
+        onSuccess: (info) => {
+          this.btnData = info;
+          const parsed = extractBTNInfo(info);
+          if (parsed?.bans) this.btnSubtab = "bans";
+          else if (parsed?.swarms) this.btnSubtab = "swarms";
+        },
+      }
+    );
+
+    // 4. BTN Comments
+    this._loadComments(ip);
+  }
+
+  _loadComments(ip = this.ip) {
+    const target = String(ip || "").trim();
+    if (!target) return;
+    return this._commentsTask.run(
+      (signal) =>
+        api(
+          `/api/btn/comments?scope=${encodeURIComponent(target)}&page=0&size=20`,
+          { signal }
+        ),
+      {
+        defaultError: "加载评论失败",
+        onSuccess: (data) => {
+          const list = Array.isArray(data)
+            ? data
+            : data.content || data.items || data.data || [];
+          this.comments = Array.isArray(list) ? list : [];
+        },
+      }
+    );
   }
 
   _triggerLookup() {
@@ -77,89 +339,24 @@ export class BxlIpLookup extends LightElement {
     this.emit("navigate", { tab: "ip-lookup", ip: target });
   }
 
-  async load(rawIP) {
-    const ip = String(rawIP || "").trim();
-    if (!ip) return;
-    const seq = ++this._reqSeq;
-
-    this.geoState = { status: "loading", data: null, error: "" };
-    this.localData = null;
-    this.localError = "";
-    this.localLoading = true;
-    this.btnData = null;
-    this.btnError = "";
-    this.btnLoading = true;
-    this.comments = [];
-    this.commentsError = "";
-    this.commentsLoading = true;
-
-    // 1. GeoIP
-    api(`/api/geoip?ip=${encodeURIComponent(ip)}`)
-      .then((g) => {
-        if (seq !== this._reqSeq) return;
-        setCachedGeo(ip, g);
-        if (g.error) {
-          this.geoState = { status: "warn", data: null, error: g.error };
-        } else {
-          this.geoState = { status: "ok", data: g, error: "" };
-        }
-      })
-      .catch((err) => {
-        if (seq !== this._reqSeq) return;
-        this.geoState = { status: "err", data: null, error: err.message };
-      });
-
-    // 2. Local history
-    api(`/api/ip/history?ip=${encodeURIComponent(ip)}`)
-      .then((local) => {
-        if (seq !== this._reqSeq) return;
-        this.localData = local;
-        this.localLoading = false;
-      })
-      .catch((err) => {
-        if (seq !== this._reqSeq) return;
-        this.localError = err.message;
-        this.localLoading = false;
-      });
-
-    // 3. BTN IP profile
-    api(`/api/btn/ip?ip=${encodeURIComponent(ip)}`)
-      .then((info) => {
-        if (seq !== this._reqSeq) return;
-        this.btnData = info;
-        this.btnLoading = false;
-        const parsed = this._extractBTNInfo(info);
-        if (parsed?.bans) this.btnSubtab = "bans";
-        else if (parsed?.swarms) this.btnSubtab = "swarms";
-      })
-      .catch((err) => {
-        if (seq !== this._reqSeq) return;
-        this.btnError = err.message;
-        this.btnLoading = false;
-      });
-
-    // 4. BTN Comments
-    this._loadComments(ip, seq);
+  _onInputIP(e) {
+    this.inputIP = e.target.value;
   }
 
-  async _loadComments(ip, seq = this._reqSeq) {
-    this.commentsLoading = true;
-    this.commentsError = "";
-    try {
-      const data = await api(
-        `/api/btn/comments?scope=${encodeURIComponent(ip)}&page=0&size=20`
-      );
-      if (seq !== this._reqSeq) return;
-      const list = Array.isArray(data)
-        ? data
-        : data.content || data.items || data.data || [];
-      this.comments = Array.isArray(list) ? list : [];
-      this.commentsLoading = false;
-    } catch (err) {
-      if (seq !== this._reqSeq) return;
-      this.commentsError = err.message;
-      this.commentsLoading = false;
-    }
+  _onInputKeyDown(e) {
+    if (e.key === "Enter") this._triggerLookup();
+  }
+
+  _closeRecordsModal() {
+    this.modalKind = "";
+  }
+
+  _onCommentTagChange(e) {
+    this.commentTag = e.target.value;
+  }
+
+  _onCommentTextInput(e) {
+    this.commentText = e.target.value;
   }
 
   async _submitComment(e) {
@@ -195,15 +392,6 @@ export class BxlIpLookup extends LightElement {
     }
   }
 
-  _extractBTNInfo(rawInfo) {
-    if (!rawInfo || typeof rawInfo !== "object") return null;
-    if (rawInfo.lookup && rawInfo.lookup.activity) return rawInfo.lookup.activity;
-    if (rawInfo.data && typeof rawInfo.data === "object" && !Array.isArray(rawInfo.data)) {
-      return rawInfo.data;
-    }
-    return rawInfo;
-  }
-
   _renderBTNBanTable(records, limit) {
     const list = Array.isArray(records) ? records : [];
     const shown = limit > 0 ? list.slice(0, limit) : list;
@@ -225,7 +413,7 @@ export class BxlIpLookup extends LightElement {
             ${shown.map(
               (r) => html`
                 <tr>
-                  <td style="white-space:nowrap;">
+                  <td class="nowrap">
                     ${fmtTime(r.populate_time || r.ban_time || r.time)}
                   </td>
                   <td>
@@ -236,12 +424,18 @@ export class BxlIpLookup extends LightElement {
                     </div>
                   </td>
                   <td>
-                    ${r.rule ? html`<code>${r.rule}</code>` : html`<span class="muted">-</span>`}
-                    ${r.description ? html`<div class="sub-line">${r.description}</div>` : nothing}
+                    ${r.rule
+                      ? html`<code>${r.rule}</code>`
+                      : html`<span class="muted">-</span>`}
+                    ${r.description
+                      ? html`<div class="sub-line">${r.description}</div>`
+                      : nothing}
                   </td>
                   <td>
                     <div>
-                      ${r.torrent ? html`<code>${r.torrent}</code>` : html`<span class="muted">-</span>`}
+                      ${r.torrent
+                        ? html`<code>${r.torrent}</code>`
+                        : html`<span class="muted">-</span>`}
                     </div>
                     <div class="sub-line">
                       ↑ ${fmtBytes(r.to_peer_traffic)} / ↓ ${fmtBytes(r.from_peer_traffic)} (${fmtPct(r.peer_progress)})
@@ -276,7 +470,7 @@ export class BxlIpLookup extends LightElement {
             ${shown.map(
               (r) => html`
                 <tr>
-                  <td style="white-space:nowrap;">
+                  <td class="nowrap">
                     <div>${fmtTime(r.first_time_seen)}</div>
                     <div class="sub-line">${fmtTime(r.last_time_seen)}</div>
                   </td>
@@ -288,7 +482,9 @@ export class BxlIpLookup extends LightElement {
                   </td>
                   <td>
                     <div>
-                      ${r.torrent ? html`<code>${r.torrent}</code>` : html`<span class="muted">-</span>`}
+                      ${r.torrent
+                        ? html`<code>${r.torrent}</code>`
+                        : html`<span class="muted">-</span>`}
                     </div>
                     <div class="sub-line">
                       ↑ ${fmtBytes(r.to_peer_traffic)} / ↓ ${fmtBytes(r.from_peer_traffic)} (${fmtPct(r.peer_progress)})
@@ -304,9 +500,9 @@ export class BxlIpLookup extends LightElement {
   }
 
   _renderBTNProfile() {
-    if (this.btnLoading) return html`<div class="muted">查询中...</div>`;
-    if (this.btnError) return html`<div class="muted">${this.btnError}</div>`;
-    const info = this._extractBTNInfo(this.btnData);
+    if (this._btnTask.loading) return html`<div class="muted">查询中...</div>`;
+    if (this._btnTask.error) return html`<div class="muted">${this._btnTask.error}</div>`;
+    const info = this._btnInfo;
     if (!info) return html`<div class="muted">BTN 社区暂无该 IP 的档案数据</div>`;
 
     const baseColor = safeHexColor(info.color);
@@ -320,7 +516,13 @@ export class BxlIpLookup extends LightElement {
     const banRecords = bans && Array.isArray(bans.records) ? bans.records : [];
     const swarmRecords = swarms && Array.isArray(swarms.records) ? swarms.records : [];
     const activeTab =
-      this.btnSubtab === "swarms" && swarms ? "swarms" : bans ? "bans" : swarms ? "swarms" : "";
+      this.btnSubtab === "swarms" && swarms
+        ? "swarms"
+        : bans
+          ? "bans"
+          : swarms
+            ? "swarms"
+            : "";
 
     return html`
       <div class="btn-profile">
@@ -369,7 +571,9 @@ export class BxlIpLookup extends LightElement {
                         <div class="btn-stat-val">
                           ${Number(bans.total || 0).toLocaleString()}
                         </div>
-                        <div class="btn-stat-sub">窗口：${fmtDurationMs(bans.duration)}</div>
+                        <div class="btn-stat-sub">
+                          窗口：${fmtDurationMs(bans.duration)}
+                        </div>
                       </div>
                     `
                   : nothing}
@@ -484,49 +688,34 @@ export class BxlIpLookup extends LightElement {
 
         <details class="btn-raw-details">
           <summary>查看原始 JSON 数据</summary>
-          <pre class="json-view">${JSON.stringify(this.btnData, null, 2)}</pre>
+          <pre class="json-view">${this._btnRawJSON}</pre>
         </details>
       </div>
     `;
   }
 
   _renderRecordsModal() {
-    if (!this.modalKind) return nothing;
-    const info = this._extractBTNInfo(this.btnData);
+    const info = this._btnInfo;
     const banRecords = info?.bans?.records || [];
     const swarmRecords = info?.swarms?.records || [];
     const isBans = this.modalKind === "bans";
+    const heading = isBans
+      ? `BTN 社区封禁记录（共 ${banRecords.length} 条）`
+      : `BTN 社区 Swarm 记录（共 ${swarmRecords.length} 条）`;
+
     return html`
-      <div
-        class="modal"
-        @click=${(e) => {
-          if (e.target === e.currentTarget) this.modalKind = "";
-        }}
+      <bxl-modal
+        ?open=${Boolean(this.modalKind)}
+        wide
+        .heading=${heading}
+        @close=${this._closeRecordsModal}
       >
-        <div class="modal-card wide">
-          <div class="modal-head">
-            <h3>
-              ${isBans
-                ? `BTN 社区封禁记录（共 ${banRecords.length} 条）`
-                : `BTN 社区 Swarm 记录（共 ${swarmRecords.length} 条）`}
-            </h3>
-            <button
-              type="button"
-              class="btn secondary sm"
-              @click=${() => {
-                this.modalKind = "";
-              }}
-            >
-              关闭
-            </button>
-          </div>
-          <div>
-            ${isBans
-              ? this._renderBTNBanTable(banRecords, 0)
-              : this._renderBTNSwarmTable(swarmRecords, 0)}
-          </div>
-        </div>
-      </div>
+        ${this.modalKind
+          ? isBans
+            ? this._renderBTNBanTable(banRecords, 0)
+            : this._renderBTNSwarmTable(swarmRecords, 0)
+          : nothing}
+      </bxl-modal>
     `;
   }
 
@@ -549,14 +738,14 @@ export class BxlIpLookup extends LightElement {
       geoBadgeText = "不可用";
     }
 
-    const btnBadgeText = this.btnLoading
+    const btnBadgeText = this._btnTask.loading
       ? "查询中"
-      : this.btnError
+      : this._btnTask.error
         ? "不可用"
         : "已获取";
-    const btnBadgeCls = this.btnLoading
+    const btnBadgeCls = this._btnTask.loading
       ? "pill"
-      : this.btnError
+      : this._btnTask.error
         ? "pill"
         : "pill ok";
 
@@ -566,14 +755,10 @@ export class BxlIpLookup extends LightElement {
           type="text"
           .value=${this.inputIP}
           placeholder="输入 IPv4 / IPv6 地址查询本地记录与 BTN 社区档案..."
-          @input=${(e) => {
-            this.inputIP = e.target.value;
-          }}
-          @keydown=${(e) => {
-            if (e.key === "Enter") this._triggerLookup();
-          }}
+          @input=${this._onInputIP}
+          @keydown=${this._onInputKeyDown}
         />
-        <button type="button" class="btn" @click=${() => this._triggerLookup()}>
+        <button type="button" class="btn" @click=${this._triggerLookup}>
           查询 IP
         </button>
         ${this.ip
@@ -648,14 +833,14 @@ export class BxlIpLookup extends LightElement {
                   <h3>本地历史封禁记录</h3>
                   <span class="pill">${localBans.length} 条</span>
                 </div>
-                ${this.localLoading
+                ${this._localTask.loading
                   ? html`<div class="muted">加载中...</div>`
-                  : this.localError
-                    ? html`<div class="err-text">查询本地记录失败: ${this.localError}</div>`
+                  : this._localTask.error
+                    ? html`<div class="err-text">查询本地记录失败: ${this._localTask.error}</div>`
                     : localBans.length === 0
                       ? html`<div class="muted">本地暂无该 IP 的封禁记录</div>`
                       : html`
-                          <div class="table-wrap" style="box-shadow:none;">
+                          <div class="table-wrap flat">
                             <table>
                               <thead>
                                 <tr>
@@ -669,7 +854,7 @@ export class BxlIpLookup extends LightElement {
                                 ${localBans.slice(0, 15).map(
                                   (b) => html`
                                     <tr>
-                                      <td style="white-space:nowrap;">${fmtTime(b.ban_at)}</td>
+                                      <td class="nowrap">${fmtTime(b.ban_at)}</td>
                                       <td>
                                         <span class="pill accent">${b.module}</span>
                                         <div class="sub-line"><code>${b.rule}</code></div>
@@ -702,13 +887,13 @@ export class BxlIpLookup extends LightElement {
               </div>
             </div>
 
-            <div class="grid-2" style="margin-top:16px;">
+            <div class="grid-2 section-gap">
               <div class="card">
                 <div class="card-head">
                   <h3>本地 Swarm 观测记录</h3>
                   <span class="pill">${localSwarm.length} 条</span>
                 </div>
-                ${this.localLoading
+                ${this._localTask.loading
                   ? html`<div class="muted">加载中...</div>`
                   : localSwarm.length === 0
                     ? html`
@@ -717,7 +902,7 @@ export class BxlIpLookup extends LightElement {
                         </div>
                       `
                     : html`
-                        <div class="table-wrap" style="box-shadow:none;">
+                        <div class="table-wrap flat">
                           <table>
                             <thead>
                               <tr>
@@ -736,10 +921,10 @@ export class BxlIpLookup extends LightElement {
                                       <div class="sub-line"><code>${s.peer_id || "-"}</code></div>
                                     </td>
                                     <td>${fmtPct(s.peer_progress)}</td>
-                                    <td style="white-space:nowrap;">
+                                    <td class="nowrap">
                                       ↑ ${fmtBytes(s.to_peer_traffic)} / ↓ ${fmtBytes(s.from_peer_traffic)}
                                     </td>
-                                    <td style="white-space:nowrap;">
+                                    <td class="nowrap">
                                       ${fmtTime(s.last_time_seen)}
                                     </td>
                                   </tr>
@@ -756,12 +941,12 @@ export class BxlIpLookup extends LightElement {
                   <h3>本地 PCB 进度追踪状态</h3>
                   <span class="pill">${localPcb.length} 条</span>
                 </div>
-                ${this.localLoading
+                ${this._localTask.loading
                   ? html`<div class="muted">加载中...</div>`
                   : localPcb.length === 0
                     ? html`<div class="muted">本地暂无该 IP 的 PCB 追踪记录</div>`
                     : html`
-                        <div class="table-wrap" style="box-shadow:none;">
+                        <div class="table-wrap flat">
                           <table>
                             <thead>
                               <tr>
@@ -778,7 +963,7 @@ export class BxlIpLookup extends LightElement {
                                     <td><code>${p.key}</code></td>
                                     <td>${fmtBytes(p.tracking_uploaded)}</td>
                                     <td>${fmtPct(p.last_report_progress)}</td>
-                                    <td style="white-space:nowrap;">
+                                    <td class="nowrap">
                                       ${fmtTime(p.last_time_seen)}
                                     </td>
                                   </tr>
@@ -791,29 +976,27 @@ export class BxlIpLookup extends LightElement {
               </div>
             </div>
 
-            <div class="card" style="margin-top:16px;">
+            <div class="card section-gap">
               <div class="card-head">
                 <h3>BTN 社区评论</h3>
               </div>
               <div>
-                ${this.commentsLoading
+                ${this._commentsTask.loading
                   ? html`<div class="muted">加载中...</div>`
-                  : this.commentsError
-                    ? html`<div class="muted">无法加载 BTN 评论: ${this.commentsError}</div>`
+                  : this._commentsTask.error
+                    ? html`<div class="muted">无法加载 BTN 评论: ${this._commentsTask.error}</div>`
                     : this.comments.length === 0
                       ? html`<div class="muted">暂无社区评论</div>`
                       : this.comments.map(
                           (c) => html`
                             <div class="comment-item">
-                              <div
-                                style="display:flex;justify-content:space-between;align-items:center;gap:8px;"
-                              >
+                              <div class="comment-head">
                                 <div>
                                   <strong>${c.author || c.user || "匿名"}</strong>
                                   ${c.tag
-                                    ? html`<span class="pill accent" style="margin-left:6px;">${c.tag}</span>`
+                                    ? html`<span class="pill accent comment-tag">${c.tag}</span>`
                                     : nothing}
-                                  <span class="muted" style="margin-left:8px;">
+                                  <span class="muted comment-time">
                                     ${c.createdAt || c.created_at || ""}
                                   </span>
                                 </div>
@@ -829,32 +1012,34 @@ export class BxlIpLookup extends LightElement {
                                     `
                                   : nothing}
                               </div>
-                              <div style="margin-top:4px;">${c.content || c.comment || ""}</div>
+                              <div class="comment-body">${c.content || c.comment || ""}</div>
                             </div>
                           `
                         )}
               </div>
-              <form class="comment-form" @submit=${(e) => this._submitComment(e)}>
+              <form class="comment-form" @submit=${this._submitComment}>
                 <div class="btn-group">
                   <select
                     .value=${this.commentTag}
-                    @change=${(e) => {
-                      this.commentTag = e.target.value;
-                    }}
+                    @change=${this._onCommentTagChange}
                   >
                     <option value="" ?selected=${this.commentTag === ""}>标签（可选）</option>
-                    <option value="vampire" ?selected=${this.commentTag === "vampire"}>吸血 (vampire)</option>
-                    <option value="proxy" ?selected=${this.commentTag === "proxy"}>代理 (proxy)</option>
-                    <option value="normal" ?selected=${this.commentTag === "normal"}>正常 (normal)</option>
+                    <option value="vampire" ?selected=${this.commentTag === "vampire"}>
+                      吸血 (vampire)
+                    </option>
+                    <option value="proxy" ?selected=${this.commentTag === "proxy"}>
+                      代理 (proxy)
+                    </option>
+                    <option value="normal" ?selected=${this.commentTag === "normal"}>
+                      正常 (normal)
+                    </option>
                   </select>
                 </div>
                 <textarea
                   rows="2"
                   .value=${this.commentText}
                   placeholder="输入对该 IP 的社区评论（需开启 BTN 并支持 ip_query）..."
-                  @input=${(e) => {
-                    this.commentText = e.target.value;
-                  }}
+                  @input=${this._onCommentTextInput}
                 ></textarea>
                 <div>
                   <button

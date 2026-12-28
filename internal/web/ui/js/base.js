@@ -1,15 +1,12 @@
 import { LitElement } from "../vendor/lit.min.js";
 
 /**
- * LightElement renders into Light DOM so all views seamlessly share the
- * global stylesheet without Shadow DOM duplication.
+ * Base element using standard Shadow DOM with composed CustomEvent helper.
  */
-export class LightElement extends LitElement {
-  createRenderRoot() {
-    return this;
-  }
-
+export class BxlElement extends LitElement {
   emit(name, detail = undefined) {
-    this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
+    this.dispatchEvent(
+      new CustomEvent(name, { detail, bubbles: true, composed: true })
+    );
   }
 }

@@ -1,71 +1,125 @@
-import { html, nothing } from "../../vendor/lit.min.js";
-import { LightElement } from "../base.js";
-import { api, fetchMissingGeo, getCachedGeo } from "../api.js";
+import { css, html, nothing } from "../../vendor/lit.min.js";
+import { BxlElement } from "../base.js";
+import { api } from "../api.js";
+import { GeoController, TaskController } from "../controllers.js";
 import {
   fmtBytes,
-  fmtGeoShort,
   fmtSpeed,
   fmtTime,
   renderProgressBar,
 } from "../format.js";
+import {
+  baseStyles,
+  controlStyles,
+  layoutStyles,
+  tableStyles,
+} from "../styles.js";
+import "../components/modal.js";
 
-export class BxlOverview extends LightElement {
+export class BxlOverview extends BxlElement {
+  static styles = [
+    baseStyles,
+    layoutStyles,
+    controlStyles,
+    tableStyles,
+    css`
+      .ability-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+        gap: 10px;
+        margin-top: 12px;
+      }
+
+      .ability {
+        background: var(--surface-subtle);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-size: 12px;
+      }
+
+      .ability-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 4px;
+      }
+
+      .ability .name {
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .ability .meta {
+        color: var(--muted);
+        margin-top: 3px;
+        word-break: break-word;
+      }
+
+      .private-pill {
+        margin-left: 6px;
+      }
+    `,
+  ];
+
   static properties = {
-    refreshTick: { type: Number },
     overview: { state: true },
     activeSnap: { state: true },
-    loading: { state: true },
-    error: { state: true },
     modalTorrent: { state: true },
   };
 
   constructor() {
     super();
-    this.refreshTick = 0;
     this.overview = null;
     this.activeSnap = null;
-    this.loading = true;
-    this.error = "";
     this.modalTorrent = null;
-    this._reqSeq = 0;
+    this._sortedAbilities = [];
+    this._task = new TaskController(this, { initialLoading: true });
+    this._geo = new GeoController(this);
   }
 
-  updated(changed) {
-    if (changed.has("refreshTick")) {
-      this.load();
+  willUpdate(changed) {
+    if (!this.hasUpdated) {
+      this.refresh();
+    }
+    if (changed.has("overview")) {
+      const abilities = this.overview?.btn?.abilities || [];
+      this._sortedAbilities = [...abilities].sort((a, b) =>
+        String(a.name || "").localeCompare(String(b.name || ""))
+      );
     }
   }
 
-  async load() {
-    const seq = ++this._reqSeq;
-    try {
-      const [d, snap] = await Promise.all([
-        api("/api/overview"),
-        api("/api/torrents/active"),
-      ]);
-      if (seq !== this._reqSeq) return;
-      this.overview = d;
-      this.activeSnap = snap;
-      this.loading = false;
-      this.error = "";
-      this.emit("overview-updated", {
-        qbConnected: !!d.qb_connected,
-        modules: Array.isArray(d.modules) ? d.modules : [],
-      });
-      if (this.modalTorrent) {
-        const updated = (snap?.torrents || []).find(
-          (t) => t.hash === this.modalTorrent.hash
-        );
-        if (updated) {
-          this.modalTorrent = updated;
-          this._loadPeersGeo(updated);
-        }
+  refresh() {
+    return this._task.run(
+      (signal) =>
+        Promise.all([
+          api("/api/overview", { signal }),
+          api("/api/torrents/active", { signal }),
+        ]),
+      {
+        defaultError: "加载总览失败",
+        silentLoading: Boolean(this.overview),
+        onSuccess: ([d, snap]) => {
+          this.overview = d;
+          this.activeSnap = snap;
+          this.emit("overview-updated", {
+            qbConnected: !!d.qb_connected,
+            modules: Array.isArray(d.modules) ? d.modules : [],
+          });
+          if (this.modalTorrent) {
+            const updated = (snap?.torrents || []).find(
+              (t) => t.hash === this.modalTorrent.hash
+            );
+            if (updated) {
+              this.modalTorrent = updated;
+              this._loadPeersGeo(updated);
+            }
+          }
+        },
       }
-    } catch (err) {
-      if (seq !== this._reqSeq) return;
-      this.loading = false;
-      this.error = err.message || "加载总览失败";
-    }
+    );
   }
 
   _openPeers(torrent) {
@@ -77,11 +131,9 @@ export class BxlOverview extends LightElement {
     this.modalTorrent = null;
   }
 
-  async _loadPeersGeo(torrent) {
+  _loadPeersGeo(torrent) {
     const ips = (torrent?.peers || []).map((p) => p.ip);
-    if (await fetchMissingGeo(ips)) {
-      this.requestUpdate();
-    }
+    this._geo.ensure(ips);
   }
 
   _renderAbility(ab) {
@@ -112,121 +164,122 @@ export class BxlOverview extends LightElement {
 
   _renderPeersModal() {
     const t = this.modalTorrent;
-    if (!t) return nothing;
-    const peers = t.peers || [];
+    const peers = t?.peers || [];
+    const heading = t
+      ? `在线 Peer · ${t.name || t.hash} (${t.peer_count || 0})`
+      : "";
+
     return html`
-      <div
-        class="modal"
-        @click=${(e) => {
-          if (e.target === e.currentTarget) this._closePeers();
-        }}
+      <bxl-modal
+        ?open=${Boolean(t)}
+        wide
+        .heading=${heading}
+        @close=${this._closePeers}
       >
-        <div class="modal-card wide">
-          <div class="modal-head">
-            <h3>在线 Peer · ${t.name || t.hash} (${t.peer_count || 0})</h3>
-            <button
-              type="button"
-              class="btn secondary sm"
-              @click=${() => this._closePeers()}
-            >
-              关闭
-            </button>
-          </div>
-          <div class="table-wrap" style="box-shadow:none;">
-            <table>
-              <thead>
-                <tr>
-                  <th>IP:端口</th>
-                  <th>客户端 / PeerID</th>
-                  <th>进度</th>
-                  <th>上传 / 下载</th>
-                  <th>Flags</th>
-                  <th>状态</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${peers.length === 0
-                  ? html`
-                      <tr>
-                        <td colspan="7" class="empty-state">该种子当前无在线 Peer</td>
-                      </tr>
-                    `
-                  : peers.map((p) => {
-                      const geo = fmtGeoShort(getCachedGeo(p.ip));
-                      return html`
-                        <tr>
-                          <td>
-                            <button
-                              type="button"
-                              class="ip-link"
-                              @click=${() => {
-                                this._closePeers();
-                                this.emit("navigate", { tab: "ip-lookup", ip: p.ip });
-                              }}
-                            >
-                              ${p.ip}:${p.port || 0}
-                            </button>
-                            ${geo ? html`<div class="sub-line">${geo}</div>` : nothing}
-                          </td>
-                          <td>
-                            <div>${p.client || "-"}</div>
-                            <div class="sub-line"><code>${p.peer_id || "-"}</code></div>
-                          </td>
-                          <td>${renderProgressBar(p.progress)}</td>
-                          <td>
-                            <div>↑ ${fmtBytes(p.uploaded)}</div>
-                            <div class="sub-line">↓ ${fmtBytes(p.downloaded)}</div>
-                          </td>
-                          <td><code>${p.flags || "-"}</code></td>
-                          <td>
-                            ${p.banned
-                              ? html`<span class="pill err">已封禁</span>`
-                              : html`<span class="pill ok">正常</span>`}
-                          </td>
-                          <td>
-                            <div class="btn-group">
-                              <button
-                                type="button"
-                                class="btn secondary sm"
-                                @click=${() => {
-                                  this._closePeers();
-                                  this.emit("navigate", { tab: "ip-lookup", ip: p.ip });
-                                }}
-                              >
-                                档案
-                              </button>
-                              ${p.banned
-                                ? nothing
-                                : html`
-                                    <button
-                                      type="button"
-                                      class="btn danger sm"
-                                      @click=${() =>
-                                        this.emit("open-manual-ban", { ip: p.ip })}
-                                    >
-                                      封禁
-                                    </button>
-                                  `}
-                            </div>
-                          </td>
-                        </tr>
-                      `;
-                    })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
+        ${t
+          ? html`
+              <div class="table-wrap flat">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>IP:端口</th>
+                      <th>客户端 / PeerID</th>
+                      <th>进度</th>
+                      <th>上传 / 下载</th>
+                      <th>Flags</th>
+                      <th>状态</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${peers.length === 0
+                      ? html`
+                          <tr>
+                            <td colspan="7" class="empty-state">
+                              该种子当前无在线 Peer
+                            </td>
+                          </tr>
+                        `
+                      : peers.map((p) => {
+                          const geo = this._geo.short(p.ip);
+                          return html`
+                            <tr>
+                              <td>
+                                <button
+                                  type="button"
+                                  class="ip-link"
+                                  @click=${() => {
+                                    this._closePeers();
+                                    this.emit("navigate", {
+                                      tab: "ip-lookup",
+                                      ip: p.ip,
+                                    });
+                                  }}
+                                >
+                                  ${p.ip}:${p.port || 0}
+                                </button>
+                                ${geo ? html`<div class="sub-line">${geo}</div>` : nothing}
+                              </td>
+                              <td>
+                                <div>${p.client || "-"}</div>
+                                <div class="sub-line"><code>${p.peer_id || "-"}</code></div>
+                              </td>
+                              <td>${renderProgressBar(p.progress)}</td>
+                              <td>
+                                <div>↑ ${fmtBytes(p.uploaded)}</div>
+                                <div class="sub-line">↓ ${fmtBytes(p.downloaded)}</div>
+                              </td>
+                              <td><code>${p.flags || "-"}</code></td>
+                              <td>
+                                ${p.banned
+                                  ? html`<span class="pill err">已封禁</span>`
+                                  : html`<span class="pill ok">正常</span>`}
+                              </td>
+                              <td>
+                                <div class="btn-group">
+                                  <button
+                                    type="button"
+                                    class="btn secondary sm"
+                                    @click=${() => {
+                                      this._closePeers();
+                                      this.emit("navigate", {
+                                        tab: "ip-lookup",
+                                        ip: p.ip,
+                                      });
+                                    }}
+                                  >
+                                    档案
+                                  </button>
+                                  ${p.banned
+                                    ? nothing
+                                    : html`
+                                        <button
+                                          type="button"
+                                          class="btn danger sm"
+                                          @click=${() =>
+                                            this.emit("open-manual-ban", { ip: p.ip })}
+                                        >
+                                          封禁
+                                        </button>
+                                      `}
+                                </div>
+                              </td>
+                            </tr>
+                          `;
+                        })}
+                  </tbody>
+                </table>
+              </div>
+            `
+          : nothing}
+      </bxl-modal>
     `;
   }
 
   render() {
     const d = this.overview || {};
     const b = d.btn || {};
-    const abilities = [...(b.abilities || [])].sort((a, c) =>
-      String(a.name || "").localeCompare(String(c.name || ""))
-    );
+    const abilities = this._sortedAbilities;
     const snap = this.activeSnap;
     const torrents = (snap && snap.torrents) || [];
 
@@ -243,8 +296,8 @@ export class BxlOverview extends LightElement {
     }
 
     return html`
-      ${this.error
-        ? html`<div class="card err-text">加载失败: ${this.error}</div>`
+      ${this._task.error
+        ? html`<div class="card err-text">加载失败: ${this._task.error}</div>`
         : nothing}
 
       <div class="kpi-grid">
@@ -344,7 +397,7 @@ export class BxlOverview extends LightElement {
               : "尚未捕获活跃种子快照"}
           </span>
         </div>
-        <div class="table-wrap" style="box-shadow:none;">
+        <div class="table-wrap flat">
           <table>
             <thead>
               <tr>
@@ -357,7 +410,7 @@ export class BxlOverview extends LightElement {
               </tr>
             </thead>
             <tbody>
-              ${this.loading && !snap
+              ${this._task.loading && !snap
                 ? html`<tr><td colspan="6" class="empty-state">加载中...</td></tr>`
                 : torrents.length === 0
                   ? html`
@@ -371,7 +424,7 @@ export class BxlOverview extends LightElement {
                           <td>
                             <strong>${t.name || t.hash}</strong>
                             ${t.is_private
-                              ? html`<span class="pill warn" style="margin-left:6px;">私种</span>`
+                              ? html`<span class="pill warn private-pill">私种</span>`
                               : nothing}
                             <div class="sub-line"><code>${t.hash}</code></div>
                           </td>

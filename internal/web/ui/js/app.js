@@ -1,5 +1,5 @@
-import { html, nothing } from "../vendor/lit.min.js";
-import { LightElement } from "./base.js";
+import { css, html, nothing } from "../vendor/lit.min.js";
+import { BxlElement } from "./base.js";
 import {
   api,
   getToken,
@@ -7,7 +7,10 @@ import {
   setToken,
 } from "./api.js";
 import { fmtPct } from "./format.js";
+import { baseStyles, controlStyles, layoutStyles } from "./styles.js";
 
+import "./components/modal.js";
+import "./components/pager.js";
 import "./pages/overview.js";
 import "./pages/bans.js";
 import "./pages/torrents.js";
@@ -33,6 +36,7 @@ const TABS = [
 
 const VALID_TABS = new Set(TABS.map((t) => t.id));
 const VALID_BTN_CATS = new Set(["deny", "allow", "permissive", "peer_identity"]);
+const AUTO_REFRESH_TABS = new Set(["overview", "active-bans", "btn-report"]);
 
 function buildRouteHash(tab, params = {}) {
   const safeTab = VALID_TABS.has(tab) ? tab : "overview";
@@ -73,7 +77,127 @@ function parseRouteHash(rawHash) {
   };
 }
 
-export class BxlApp extends LightElement {
+export class BxlApp extends BxlElement {
+  static styles = [
+    baseStyles,
+    layoutStyles,
+    controlStyles,
+    css`
+      .topbar {
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        box-shadow: var(--shadow-sm);
+      }
+
+      .topbar-inner {
+        max-width: 1380px;
+        margin: 0 auto;
+        padding: 10px 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 14px;
+        flex-wrap: wrap;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .brand h1 {
+        margin: 0;
+        font-size: 17px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+
+      .dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #94a3b8;
+        flex-shrink: 0;
+      }
+      .dot.ok {
+        background: var(--ok);
+        box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.15);
+      }
+      .dot.err {
+        background: var(--err);
+        box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.15);
+      }
+
+      .tabs {
+        display: flex;
+        gap: 3px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+
+      .tab {
+        background: transparent;
+        border: 1px solid transparent;
+        color: var(--text-secondary);
+        padding: 5px 10px;
+        border-radius: 7px;
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 500;
+        font-family: inherit;
+        transition: background 0.15s, color 0.15s;
+      }
+      .tab:hover {
+        background: var(--surface-subtle);
+        color: var(--text);
+      }
+      .tab.active {
+        background: var(--accent-soft);
+        color: var(--accent);
+        border-color: #bfdbfe;
+        font-weight: 600;
+      }
+
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .container {
+        max-width: 1380px;
+        margin: 20px auto 40px;
+        padding: 0 20px;
+      }
+
+      .modal-form {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .detail-kv {
+        margin-bottom: 12px;
+      }
+
+      .detail-label {
+        margin-bottom: 6px;
+      }
+
+      .token-hint {
+        margin-top: 0;
+      }
+
+      .token-input {
+        width: 100%;
+      }
+    `,
+  ];
+
   static properties = {
     tab: { state: true },
     lookupIP: { state: true },
@@ -83,7 +207,6 @@ export class BxlApp extends LightElement {
     qbConnected: { state: true },
     modules: { state: true },
     autoRefreshMs: { state: true },
-    refreshTick: { state: true },
     hasToken: { state: true },
     showTokenModal: { state: true },
     tokenInput: { state: true },
@@ -107,7 +230,6 @@ export class BxlApp extends LightElement {
     this.qbConnected = null;
     this.modules = [];
     this.autoRefreshMs = 10000;
-    this.refreshTick = 1;
     this.hasToken = !!getToken();
     this.showTokenModal = !this.hasToken;
     this.tokenInput = getToken();
@@ -119,12 +241,10 @@ export class BxlApp extends LightElement {
     this.mbMsg = "";
     this.mbSubmitting = false;
 
+    this._detailStructuredText = "{}";
     this._lastHash = "";
     this._timer = null;
     this._onRouteChange = () => this._syncFromHash();
-    this._onKeyDown = (e) => {
-      if (e.key === "Escape") this._closeModals();
-    };
   }
 
   connectedCallback() {
@@ -132,7 +252,6 @@ export class BxlApp extends LightElement {
     setAuthRequiredHandler(() => this._openTokenModal());
     window.addEventListener("hashchange", this._onRouteChange);
     window.addEventListener("popstate", this._onRouteChange);
-    window.addEventListener("keydown", this._onKeyDown);
 
     const canonical = buildRouteHash(this.tab, {
       ip: this.lookupIP,
@@ -141,7 +260,11 @@ export class BxlApp extends LightElement {
       cat: this.btnRulesCat,
     });
     if (location.hash !== canonical) {
-      history.replaceState({ tab: this.tab }, "", location.pathname + location.search + canonical);
+      history.replaceState(
+        { tab: this.tab },
+        "",
+        location.pathname + location.search + canonical
+      );
     }
     this._lastHash = canonical;
     this._setupAutoRefresh();
@@ -153,18 +276,41 @@ export class BxlApp extends LightElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    setAuthRequiredHandler(null);
     window.removeEventListener("hashchange", this._onRouteChange);
     window.removeEventListener("popstate", this._onRouteChange);
-    window.removeEventListener("keydown", this._onKeyDown);
     if (this._timer) {
       clearInterval(this._timer);
       this._timer = null;
     }
   }
 
+  willUpdate(changed) {
+    if (changed.has("detailRecord")) {
+      const r = this.detailRecord;
+      if (!r) {
+        this._detailStructuredText = "{}";
+      } else {
+        let sdText = r.structured_data || "{}";
+        try {
+          sdText = JSON.stringify(JSON.parse(sdText), null, 2);
+        } catch {}
+        this._detailStructuredText = sdText;
+      }
+    }
+  }
+
+  _refreshActivePage() {
+    const page = this.renderRoot?.querySelector("main > *");
+    if (page && typeof page.refresh === "function") {
+      page.refresh();
+    }
+  }
+
   async _prefetchOverviewMeta() {
     try {
       const d = await api("/api/overview");
+      if (!this.isConnected) return;
       this.qbConnected = !!d.qb_connected;
       if (Array.isArray(d.modules)) this.modules = d.modules;
     } catch {}
@@ -178,12 +324,8 @@ export class BxlApp extends LightElement {
     if (this.autoRefreshMs > 0) {
       this._timer = setInterval(() => {
         if (!this.hasToken || document.hidden) return;
-        if (
-          this.tab === "overview" ||
-          this.tab === "active-bans" ||
-          this.tab === "btn-report"
-        ) {
-          this.refreshTick++;
+        if (AUTO_REFRESH_TABS.has(this.tab)) {
+          this._refreshActivePage();
         }
       }, this.autoRefreshMs);
     }
@@ -192,6 +334,20 @@ export class BxlApp extends LightElement {
   _closeModals() {
     this.detailRecord = null;
     this.manualBanOpen = false;
+    if (this.hasToken) {
+      this.showTokenModal = false;
+    }
+  }
+
+  _closeDetailModal() {
+    this.detailRecord = null;
+  }
+
+  _closeManualBanModal() {
+    this.manualBanOpen = false;
+  }
+
+  _closeTokenModal() {
     if (this.hasToken) {
       this.showTokenModal = false;
     }
@@ -206,10 +362,13 @@ export class BxlApp extends LightElement {
     if (e) e.preventDefault();
     const tok = this.tokenInput.trim();
     if (!tok) return;
+    const wasAuthenticated = this.hasToken;
     setToken(tok);
     this.hasToken = true;
     this.showTokenModal = false;
-    this.refreshTick++;
+    if (wasAuthenticated) {
+      this._refreshActivePage();
+    }
     if (this.tab !== "overview") {
       this._prefetchOverviewMeta();
     }
@@ -217,9 +376,12 @@ export class BxlApp extends LightElement {
 
   _navigate(opts = {}) {
     const safeTab = VALID_TABS.has(opts.tab) ? opts.tab : "overview";
-    const nextIP = opts.ip !== undefined ? String(opts.ip || "").trim() : this.lookupIP;
+    const nextIP =
+      opts.ip !== undefined ? String(opts.ip || "").trim() : this.lookupIP;
     const nextTorrent =
-      opts.torrent !== undefined ? String(opts.torrent || "").trim() : this.logTorrentFilter;
+      opts.torrent !== undefined
+        ? String(opts.torrent || "").trim()
+        : this.logTorrentFilter;
     const nextLabel =
       opts.torrent !== undefined
         ? String(opts.label || opts.torrent || "").trim()
@@ -231,24 +393,36 @@ export class BxlApp extends LightElement {
           : "deny"
         : this.btnRulesCat;
 
-    this.tab = safeTab;
-    this.lookupIP = nextIP;
-    this.logTorrentFilter = nextTorrent;
-    this.logTorrentLabel = nextLabel;
-    this.btnRulesCat = nextCat;
-
     const hash = buildRouteHash(safeTab, {
       ip: nextIP,
       torrent: nextTorrent,
       label: nextLabel,
       cat: nextCat,
     });
+    const isSameDestination =
+      this.tab === safeTab &&
+      this.lookupIP === nextIP &&
+      this.logTorrentFilter === nextTorrent &&
+      this.btnRulesCat === nextCat;
+
+    this.tab = safeTab;
+    this.lookupIP = nextIP;
+    this.logTorrentFilter = nextTorrent;
+    this.logTorrentLabel = nextLabel;
+    this.btnRulesCat = nextCat;
+
     if (location.hash !== hash) {
-      history.pushState({ tab: safeTab }, "", location.pathname + location.search + hash);
+      history.pushState(
+        { tab: safeTab },
+        "",
+        location.pathname + location.search + hash
+      );
     }
     this._lastHash = hash;
     this._closeModals();
-    this.refreshTick++;
+    if (isSameDestination) {
+      this._refreshActivePage();
+    }
   }
 
   _syncFromHash() {
@@ -266,7 +440,6 @@ export class BxlApp extends LightElement {
     }
     if (route.tab === "btn-rules") this.btnRulesCat = route.cat;
     this._closeModals();
-    this.refreshTick++;
   }
 
   _openManualBan(ip = "") {
@@ -294,13 +467,36 @@ export class BxlApp extends LightElement {
         }),
       });
       this.manualBanOpen = false;
-      this.refreshTick++;
+      this._refreshActivePage();
       this._prefetchOverviewMeta();
     } catch (err) {
       this.mbMsg = "封禁失败: " + err.message;
     } finally {
       this.mbSubmitting = false;
     }
+  }
+
+  _onAutoRefreshChange(e) {
+    this.autoRefreshMs = Number(e.target.value || 0);
+    this._setupAutoRefresh();
+  }
+
+  _onNavigateEvent(e) {
+    this._navigate(e.detail || {});
+  }
+
+  _onOverviewUpdated(e) {
+    const detail = e.detail || {};
+    this.qbConnected = !!detail.qbConnected;
+    if (Array.isArray(detail.modules)) this.modules = detail.modules;
+  }
+
+  _onOpenManualBan(e) {
+    this._openManualBan(e.detail?.ip || "");
+  }
+
+  _onOpenBanDetail(e) {
+    this.detailRecord = e.detail?.record || null;
   }
 
   _renderPage() {
@@ -313,254 +509,202 @@ export class BxlApp extends LightElement {
     }
     switch (this.tab) {
       case "overview":
-        return html`<bxl-overview .refreshTick=${this.refreshTick}></bxl-overview>`;
+        return html`<bxl-overview></bxl-overview>`;
       case "active-bans":
-        return html`
-          <bxl-bans
-            mode="active"
-            .modules=${this.modules}
-            .refreshTick=${this.refreshTick}
-          ></bxl-bans>
-        `;
       case "ban-logs":
         return html`
           <bxl-bans
-            mode="logs"
+            .mode=${this.tab === "active-bans" ? "active" : "logs"}
             .modules=${this.modules}
-            .torrentFilter=${this.logTorrentFilter}
-            .torrentLabel=${this.logTorrentLabel}
-            .refreshTick=${this.refreshTick}
+            .torrentFilter=${this.tab === "ban-logs" ? this.logTorrentFilter : ""}
+            .torrentLabel=${this.tab === "ban-logs" ? this.logTorrentLabel : ""}
           ></bxl-bans>
         `;
       case "torrents":
-        return html`<bxl-torrents .refreshTick=${this.refreshTick}></bxl-torrents>`;
+        return html`<bxl-torrents></bxl-torrents>`;
       case "ip-lookup":
-        return html`
-          <bxl-ip-lookup
-            .ip=${this.lookupIP}
-            .refreshTick=${this.refreshTick}
-          ></bxl-ip-lookup>
-        `;
+        return html`<bxl-ip-lookup .ip=${this.lookupIP}></bxl-ip-lookup>`;
       case "metrics":
-        return html`<bxl-metrics .refreshTick=${this.refreshTick}></bxl-metrics>`;
+        return html`<bxl-metrics></bxl-metrics>`;
       case "rules":
-        return html`<bxl-rules .refreshTick=${this.refreshTick}></bxl-rules>`;
+        return html`<bxl-rules></bxl-rules>`;
       case "btn-rules":
         return html`
-          <bxl-btn-rules
-            .category=${this.btnRulesCat}
-            .refreshTick=${this.refreshTick}
-          ></bxl-btn-rules>
+          <bxl-btn-rules .category=${this.btnRulesCat}></bxl-btn-rules>
         `;
       case "btn-report":
-        return html`<bxl-btn-report .refreshTick=${this.refreshTick}></bxl-btn-report>`;
+        return html`<bxl-btn-report></bxl-btn-report>`;
       case "config":
-        return html`<bxl-config .refreshTick=${this.refreshTick}></bxl-config>`;
+        return html`<bxl-config></bxl-config>`;
       default:
-        return html`<bxl-overview .refreshTick=${this.refreshTick}></bxl-overview>`;
+        return html`<bxl-overview></bxl-overview>`;
     }
   }
 
   _renderDetailModal() {
     const r = this.detailRecord;
-    if (!r) return nothing;
-    let sdText = r.structured_data || "{}";
-    try {
-      sdText = JSON.stringify(JSON.parse(sdText), null, 2);
-    } catch {}
     return html`
-      <div
-        class="modal"
-        @click=${(e) => {
-          if (e.target === e.currentTarget) this.detailRecord = null;
-        }}
+      <bxl-modal
+        ?open=${Boolean(r)}
+        heading="封禁记录详情"
+        @close=${this._closeDetailModal}
       >
-        <div class="modal-card">
-          <div class="modal-head">
-            <h3>封禁记录详情</h3>
-            <button
-              type="button"
-              class="btn secondary sm"
-              @click=${() => {
-                this.detailRecord = null;
-              }}
-            >
-              关闭
-            </button>
-          </div>
-          <div class="kv-list" style="margin-bottom:12px;">
-            <div>
-              <span class="k">IP:端口</span>
-              <span class="v"><code>${r.peer_ip}:${r.peer_port || 0}</code></span>
-            </div>
-            <div>
-              <span class="k">模块 / 规则</span>
-              <span class="v">${r.module} / <code>${r.rule}</code></span>
-            </div>
-            <div>
-              <span class="k">客户端</span>
-              <span class="v">${r.peer_client_name || "-"}</span>
-            </div>
-            <div>
-              <span class="k">PeerID</span>
-              <span class="v"><code>${r.peer_id || "-"}</code></span>
-            </div>
-            <div>
-              <span class="k">种子名称</span>
-              <span class="v">${r.torrent_name || "-"}</span>
-            </div>
-            <div>
-              <span class="k">InfoHash</span>
-              <span class="v"><code>${r.torrent_hash || "-"}</code></span>
-            </div>
-            <div>
-              <span class="k">Peer 进度 / 本地进度</span>
-              <span class="v">
-                ${fmtPct(r.peer_progress)} / ${fmtPct(r.downloader_progress)}
-              </span>
-            </div>
-            <div>
-              <span class="k">可上报 BTN</span>
-              <span class="v">${r.reportable ? "是" : "否"}</span>
-            </div>
-          </div>
-          <div class="muted" style="margin-bottom:6px;">
-            规则命中上下文 (structured_data)
-          </div>
-          <pre class="json-view">${sdText}</pre>
-        </div>
-      </div>
+        ${r
+          ? html`
+              <div class="kv-list detail-kv">
+                <div>
+                  <span class="k">IP:端口</span>
+                  <span class="v"><code>${r.peer_ip}:${r.peer_port || 0}</code></span>
+                </div>
+                <div>
+                  <span class="k">模块 / 规则</span>
+                  <span class="v">${r.module} / <code>${r.rule}</code></span>
+                </div>
+                <div>
+                  <span class="k">客户端</span>
+                  <span class="v">${r.peer_client_name || "-"}</span>
+                </div>
+                <div>
+                  <span class="k">PeerID</span>
+                  <span class="v"><code>${r.peer_id || "-"}</code></span>
+                </div>
+                <div>
+                  <span class="k">种子名称</span>
+                  <span class="v">${r.torrent_name || "-"}</span>
+                </div>
+                <div>
+                  <span class="k">InfoHash</span>
+                  <span class="v"><code>${r.torrent_hash || "-"}</code></span>
+                </div>
+                <div>
+                  <span class="k">Peer 进度 / 本地进度</span>
+                  <span class="v">
+                    ${fmtPct(r.peer_progress)} / ${fmtPct(r.downloader_progress)}
+                  </span>
+                </div>
+                <div>
+                  <span class="k">可上报 BTN</span>
+                  <span class="v">${r.reportable ? "是" : "否"}</span>
+                </div>
+              </div>
+              <div class="muted detail-label">
+                规则命中上下文 (structured_data)
+              </div>
+              <pre class="json-view">${this._detailStructuredText}</pre>
+            `
+          : nothing}
+      </bxl-modal>
     `;
   }
 
   _renderManualBanModal() {
-    if (!this.manualBanOpen) return nothing;
     return html`
-      <div
-        class="modal"
-        @click=${(e) => {
-          if (e.target === e.currentTarget) this.manualBanOpen = false;
-        }}
+      <bxl-modal
+        ?open=${this.manualBanOpen}
+        heading="手动封禁 IP"
+        @close=${this._closeManualBanModal}
       >
-        <div class="modal-card">
-          <div class="modal-head">
-            <h3>手动封禁 IP</h3>
-            <button
-              type="button"
-              class="btn secondary sm"
-              @click=${() => {
-                this.manualBanOpen = false;
-              }}
-            >
-              关闭
-            </button>
-          </div>
-          <form class="comment-form" @submit=${(e) => this._submitManualBan(e)}>
-            <div class="field">
-              <label>IP 地址（支持 IPv4 / IPv6）</label>
-              <input
-                type="text"
-                required
-                placeholder="例如 1.2.3.4"
-                .value=${this.mbIP}
-                @input=${(e) => {
-                  this.mbIP = e.target.value;
-                }}
-              />
-            </div>
-            <div class="field">
-              <label>封禁时长（小时，留空使用默认配置）</label>
-              <input
-                type="number"
-                step="0.5"
-                min="0.1"
-                placeholder="例如 12"
-                .value=${this.mbHours}
-                @input=${(e) => {
-                  this.mbHours = e.target.value;
-                }}
-              />
-            </div>
-            <div class="field">
-              <label>封禁原因</label>
-              <input
-                type="text"
-                placeholder="WebUI 手动封禁"
-                .value=${this.mbReason}
-                @input=${(e) => {
-                  this.mbReason = e.target.value;
-                }}
-              />
-            </div>
-            ${this.mbMsg ? html`<div class="err-text">${this.mbMsg}</div>` : nothing}
-            <div class="modal-actions">
-              <button
-                type="button"
-                class="btn secondary"
-                @click=${() => {
-                  this.manualBanOpen = false;
-                }}
-              >
-                取消
-              </button>
-              <button type="submit" class="btn" ?disabled=${this.mbSubmitting}>
-                ${this.mbSubmitting ? "提交中..." : "确认封禁"}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
+        ${this.manualBanOpen
+          ? html`
+              <form class="modal-form" @submit=${this._submitManualBan}>
+                <div class="field">
+                  <label>IP 地址（支持 IPv4 / IPv6）</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="例如 1.2.3.4"
+                    .value=${this.mbIP}
+                    @input=${(e) => {
+                      this.mbIP = e.target.value;
+                    }}
+                  />
+                </div>
+                <div class="field">
+                  <label>封禁时长（小时，留空使用默认配置）</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.1"
+                    placeholder="例如 12"
+                    .value=${this.mbHours}
+                    @input=${(e) => {
+                      this.mbHours = e.target.value;
+                    }}
+                  />
+                </div>
+                <div class="field">
+                  <label>封禁原因</label>
+                  <input
+                    type="text"
+                    placeholder="WebUI 手动封禁"
+                    .value=${this.mbReason}
+                    @input=${(e) => {
+                      this.mbReason = e.target.value;
+                    }}
+                  />
+                </div>
+                ${this.mbMsg ? html`<div class="err-text">${this.mbMsg}</div>` : nothing}
+                <div class="modal-actions">
+                  <button
+                    type="button"
+                    class="btn secondary"
+                    @click=${this._closeManualBanModal}
+                  >
+                    取消
+                  </button>
+                  <button type="submit" class="btn" ?disabled=${this.mbSubmitting}>
+                    ${this.mbSubmitting ? "提交中..." : "确认封禁"}
+                  </button>
+                </div>
+              </form>
+            `
+          : nothing}
+      </bxl-modal>
     `;
   }
 
   _renderTokenModal() {
-    if (!this.showTokenModal) return nothing;
     return html`
-      <div
-        class="modal"
-        @click=${(e) => {
-          if (e.target === e.currentTarget && this.hasToken) {
-            this.showTokenModal = false;
-          }
-        }}
+      <bxl-modal
+        ?open=${this.showTokenModal}
+        heading="输入 WebUI 访问 Token"
+        .dismissible=${this.hasToken}
+        @close=${this._closeTokenModal}
       >
-        <div class="modal-card">
-          <div class="modal-head">
-            <h3>输入 WebUI 访问 Token</h3>
-          </div>
-          <p class="muted" style="margin-top:0;">
-            Token 保存在 <code>config.json</code> 的 <code>WebUI.Token</code>
-            字段中，不会写入日志。
-          </p>
-          <form @submit=${(e) => this._saveToken(e)}>
-            <input
-              type="password"
-              placeholder="粘贴 WebUI Token"
-              style="width:100%;"
-              .value=${this.tokenInput}
-              @input=${(e) => {
-                this.tokenInput = e.target.value;
-              }}
-            />
-            <div class="modal-actions">
-              ${this.hasToken
-                ? html`
-                    <button
-                      type="button"
-                      class="btn secondary"
-                      @click=${() => {
-                        this.showTokenModal = false;
-                      }}
-                    >
-                      取消
-                    </button>
-                  `
-                : nothing}
-              <button type="submit" class="btn">确定</button>
-            </div>
-          </form>
-        </div>
-      </div>
+        ${this.showTokenModal
+          ? html`
+              <p class="muted token-hint">
+                Token 保存在 <code>config.json</code> 的 <code>WebUI.Token</code>
+                字段中，不会写入日志。
+              </p>
+              <form @submit=${this._saveToken}>
+                <input
+                  type="password"
+                  class="token-input"
+                  placeholder="粘贴 WebUI Token"
+                  .value=${this.tokenInput}
+                  @input=${(e) => {
+                    this.tokenInput = e.target.value;
+                  }}
+                />
+                <div class="modal-actions">
+                  ${this.hasToken
+                    ? html`
+                        <button
+                          type="button"
+                          class="btn secondary"
+                          @click=${this._closeTokenModal}
+                        >
+                          取消
+                        </button>
+                      `
+                    : nothing}
+                  <button type="submit" class="btn">确定</button>
+                </div>
+              </form>
+            `
+          : nothing}
+      </bxl-modal>
     `;
   }
 
@@ -597,10 +741,7 @@ export class BxlApp extends LightElement {
             <select
               title="自动刷新间隔"
               .value=${String(this.autoRefreshMs)}
-              @change=${(e) => {
-                this.autoRefreshMs = Number(e.target.value || 0);
-                this._setupAutoRefresh();
-              }}
+              @change=${this._onAutoRefreshChange}
             >
               <option value="0" ?selected=${this.autoRefreshMs === 0}>自动刷新: 关</option>
               <option value="5000" ?selected=${this.autoRefreshMs === 5000}>每 5 秒</option>
@@ -610,16 +751,14 @@ export class BxlApp extends LightElement {
             <button
               type="button"
               class="btn secondary sm"
-              @click=${() => {
-                this.refreshTick++;
-              }}
+              @click=${this._refreshActivePage}
             >
               刷新
             </button>
             <button
               type="button"
               class="btn secondary sm"
-              @click=${() => this._openTokenModal()}
+              @click=${this._openTokenModal}
             >
               Token
             </button>
@@ -629,17 +768,11 @@ export class BxlApp extends LightElement {
 
       <main
         class="container"
-        @navigate=${(e) => this._navigate(e.detail || {})}
-        @overview-updated=${(e) => {
-          const detail = e.detail || {};
-          this.qbConnected = !!detail.qbConnected;
-          if (Array.isArray(detail.modules)) this.modules = detail.modules;
-        }}
-        @open-manual-ban=${(e) => this._openManualBan(e.detail?.ip || "")}
-        @open-ban-detail=${(e) => {
-          this.detailRecord = e.detail?.record || null;
-        }}
-        @data-mutated=${() => this._prefetchOverviewMeta()}
+        @navigate=${this._onNavigateEvent}
+        @overview-updated=${this._onOverviewUpdated}
+        @open-manual-ban=${this._onOpenManualBan}
+        @open-ban-detail=${this._onOpenBanDetail}
+        @data-mutated=${this._prefetchOverviewMeta}
       >
         ${this._renderPage()}
       </main>

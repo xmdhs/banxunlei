@@ -13,9 +13,9 @@ export function safeHexColor(c) {
   return "";
 }
 
-export function fmtDurationMs(ms) {
+export function fmtDurationMs(ms, zeroText = "-") {
   const v = Number(ms || 0);
-  if (v <= 0) return "-";
+  if (v <= 0) return zeroText;
   const days = Math.floor(v / (1000 * 60 * 60 * 24));
   if (days > 0) return `${days} 天`;
   const hours = Math.floor(v / (1000 * 60 * 60));
