@@ -73,6 +73,7 @@ func TestReloadConfig(t *testing.T) {
 	updated := cfg
 	updated.WebUI.Token = "rotated"
 	updated.ScanIntervalSeconds = 20
+	updated.BTN.ForceIPv4 = true
 	savedPath := configPath
 	configPath = dir
 	if reload(updated) == nil || app.getConfig().WebUI.Token != "original" {
@@ -83,7 +84,7 @@ func TestReloadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	disk, changed, err := LoadConfig(configPath)
-	if err != nil || changed || disk.WebUI.Token != "rotated" || app.getConfig().ScanIntervalSeconds != 20 {
+	if err != nil || changed || disk.WebUI.Token != "rotated" || app.getConfig().ScanIntervalSeconds != 20 || !disk.BTN.ForceIPv4 || !app.getConfig().BTN.ForceIPv4 {
 		t.Fatal("配置未生效或未正确保存", err)
 	}
 	info, err := os.Stat(configPath)

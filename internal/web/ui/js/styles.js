@@ -315,6 +315,11 @@ export const controlStyles = css`
     border-color: var(--accent);
     box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
   }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--muted);
+    opacity: 0.72;
+  }
 
   .checkbox {
     display: inline-flex;

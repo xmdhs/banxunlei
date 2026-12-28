@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	randv2 "math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -39,6 +40,7 @@ type Options struct {
 	AppID             string
 	AppSecret         string
 	Submit            bool
+	ForceIPv4         bool
 	AppVersion        string
 	ReportHistory     *ReportHistory
 	OnAllowListUpdate func(allowList *rules.IPList)
@@ -62,6 +64,7 @@ type NetworkStatus struct {
 	ConfigResult   string          `json:"config_result"`
 	InstallationID string          `json:"installation_id"`
 	Submit         bool            `json:"submit"`
+	ForceIPv4      bool            `json:"force_ipv4"`
 	Abilities      []AbilityStatus `json:"abilities"`
 	IframeEndpoint string          `json:"iframe_endpoint,omitempty"`
 }
@@ -146,7 +149,7 @@ func NewClient(ctx context.Context, opts Options, st *store.Store) (*Client, err
 	c := &Client{
 		opts:            opts,
 		store:           st,
-		httpClient:      &http.Client{Timeout: 60 * time.Second},
+		httpClient:      newHTTPClient(opts.ForceIPv4),
 		installationID:  instID,
 		userAgent:       ua,
 		abilityStatuses: make(map[string]AbilityStatus),
@@ -217,6 +220,33 @@ func (c *Client) Stop() {
 	if c.runCancel != nil {
 		c.runCancel()
 		c.runCancel = nil
+	}
+	if c.httpClient != nil {
+		c.httpClient.CloseIdleConnections()
+	}
+}
+
+func newHTTPClient(forceIPv4 bool) *http.Client {
+	if !forceIPv4 {
+		return &http.Client{Timeout: 60 * time.Second}
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		switch network {
+		case "tcp", "tcp4", "tcp6":
+			network = "tcp4"
+		case "udp", "udp4", "udp6":
+			network = "udp4"
+		}
+		return dialer.DialContext(ctx, network, addr)
+	}
+	return &http.Client{
+		Timeout:   60 * time.Second,
+		Transport: tr,
 	}
 }
 
@@ -1209,6 +1239,7 @@ func (c *Client) Status() NetworkStatus {
 		ConfigResult:   c.configResult,
 		InstallationID: c.installationID,
 		Submit:         c.opts.Submit,
+		ForceIPv4:      c.opts.ForceIPv4,
 		Abilities:      list,
 		IframeEndpoint: iframe,
 	}

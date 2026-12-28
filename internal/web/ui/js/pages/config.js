@@ -1,8 +1,51 @@
-import { css, html } from "../../vendor/lit.min.js";
+import { css, html, nothing } from "../../vendor/lit.min.js";
 import { BxlElement } from "../base.js";
 import { api, setToken } from "../api.js";
 import { TaskController } from "../controllers.js";
 import { baseStyles, controlStyles, layoutStyles } from "../styles.js";
+
+const FIELD_DEFAULTS = {
+  ScanIntervalSeconds: 10,
+  BanDurationHours: 12,
+  BanHistoryRetentionDays: 90,
+  AutoRangeIPv4Prefix: 30,
+  AutoRangeIPv6Prefix: 48,
+  AutoRangeBanHours: 168,
+  AntiVampireBanHours: 4,
+  MultiDialMaskV4: 24,
+  MultiDialMaskV6: 56,
+  MultiDialTolerateV4: 2,
+  MultiDialTolerateV6: 5,
+  MultiDialBanHours: 360,
+  IdleMaxSeconds: 300,
+  IdleSpeedThreshold: 64,
+  IdleBanMinutes: 15,
+  PCBBanHours: 720,
+  PCBMinSize: 50000000,
+  PCBMaxDiff: 0.1,
+  PCBRewind: 0.07,
+  PCBExcessTh: 1.5,
+  PCBFastTestPct: 0.1,
+  BTNConfigURL: "https://sparkle.pbh-btn.com/ping/config",
+};
+
+const BOOL_DEFAULTS = {
+  UseJavaDefaults: true,
+  EnableBuiltinRules: true,
+  AutoRangeEnabled: true,
+  AntiVampireEnabled: true,
+  AntiVampireXunlei: true,
+  MultiDialEnabled: true,
+  MultiDialKeepHunting: false,
+  IdleEnabled: false,
+  IdleResetOnChange: true,
+  PCBEnabled: true,
+  PCBExcessive: true,
+  PCBAbnormalColdStart: true,
+  BTNEnabled: false,
+  BTNSubmit: false,
+  BTNForceIPv4: false,
+};
 
 function splitLines(v) {
   return String(v || "")
@@ -24,6 +67,40 @@ function msToMinutes(ms, fallback) {
 function msToSeconds(ms, fallback) {
   const n = Number(ms);
   return n > 0 ? Math.round(n / 1000) : fallback;
+}
+
+function toFormNum(val, def) {
+  if (val === undefined || val === null || val === "") return "";
+  const n = Number(val);
+  if (!Number.isFinite(n) || n === def) return "";
+  return String(n);
+}
+
+function toFormStr(val, def) {
+  const s = String(val ?? "").trim();
+  return !s || s === def ? "" : s;
+}
+
+function resolveNum(raw, def) {
+  const s = String(raw ?? "").trim();
+  if (s === "") return def;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : def;
+}
+
+function resolvePosNum(raw, def) {
+  const n = resolveNum(raw, def);
+  return n > 0 ? n : def;
+}
+
+function resolveNonNegNum(raw, def) {
+  const n = resolveNum(raw, def);
+  return n >= 0 ? n : def;
+}
+
+function resolveStr(raw, def) {
+  const s = String(raw ?? "").trim();
+  return s === "" ? def : s;
 }
 
 export class BxlConfig extends BxlElement {
@@ -81,6 +158,49 @@ export class BxlConfig extends BxlElement {
       .status-msg {
         margin-top: 10px;
       }
+
+      .toggle-item {
+        padding: 4px 8px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        transition: background 0.15s, border-color 0.15s, color 0.15s;
+      }
+
+      .toggle-item.is-default {
+        color: var(--muted);
+      }
+
+      .toggle-item.is-default:hover {
+        color: var(--text-secondary);
+        background: var(--surface);
+      }
+
+      .toggle-item.modified {
+        color: var(--text);
+        font-weight: 500;
+        background: var(--accent-soft);
+        border-color: #bfdbfe;
+      }
+
+      .mod-tag {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--accent);
+        background: var(--surface);
+        border: 1px solid #bfdbfe;
+        border-radius: 999px;
+        padding: 0 6px;
+        line-height: 1.5;
+      }
+
+      .select-default {
+        color: var(--muted);
+      }
+
+      .select-modified {
+        border-color: #93c5fd;
+        background: var(--accent-soft);
+      }
     `,
   ];
 
@@ -117,46 +237,47 @@ export class BxlConfig extends BxlElement {
       Root: "",
       UserName: "",
       PassWord: "",
-      ScanIntervalSeconds: 10,
-      BanDurationHours: 12,
-      BanHistoryRetentionDays: 90,
+      ScanIntervalSeconds: "",
+      BanDurationHours: "",
+      BanHistoryRetentionDays: "",
       ExternalBanListURL: "",
       WebUIToken: "",
-      UseJavaDefaults: false,
-      EnableBuiltinRules: false,
-      AutoRangeEnabled: true,
-      AutoRangeIPv4Prefix: 30,
-      AutoRangeIPv6Prefix: 48,
-      AutoRangeBanHours: 168,
-      AntiVampireEnabled: true,
-      AntiVampireXunlei: true,
-      AntiVampireBanHours: 4,
-      MultiDialEnabled: true,
-      MultiDialMaskV4: 24,
-      MultiDialMaskV6: 56,
-      MultiDialTolerateV4: 2,
-      MultiDialTolerateV6: 5,
-      MultiDialKeepHunting: false,
-      MultiDialBanHours: 360,
-      IdleEnabled: false,
+      UseJavaDefaults: BOOL_DEFAULTS.UseJavaDefaults,
+      EnableBuiltinRules: BOOL_DEFAULTS.EnableBuiltinRules,
+      AutoRangeEnabled: BOOL_DEFAULTS.AutoRangeEnabled,
+      AutoRangeIPv4Prefix: "",
+      AutoRangeIPv6Prefix: "",
+      AutoRangeBanHours: "",
+      AntiVampireEnabled: BOOL_DEFAULTS.AntiVampireEnabled,
+      AntiVampireXunlei: BOOL_DEFAULTS.AntiVampireXunlei,
+      AntiVampireBanHours: "",
+      MultiDialEnabled: BOOL_DEFAULTS.MultiDialEnabled,
+      MultiDialMaskV4: "",
+      MultiDialMaskV6: "",
+      MultiDialTolerateV4: "",
+      MultiDialTolerateV6: "",
+      MultiDialKeepHunting: BOOL_DEFAULTS.MultiDialKeepHunting,
+      MultiDialBanHours: "",
+      IdleEnabled: BOOL_DEFAULTS.IdleEnabled,
       IdleProtectMode: 0,
-      IdleMaxSeconds: 300,
-      IdleSpeedThreshold: 64,
-      IdleResetOnChange: true,
-      IdleBanMinutes: 15,
-      PCBEnabled: false,
-      PCBExcessive: false,
-      PCBAbnormalColdStart: true,
-      PCBFastTestPct: 0.1,
-      PCBBanHours: 720,
-      PCBMinSize: 50000000,
-      PCBMaxDiff: 0.1,
-      PCBRewind: 0.07,
-      PCBExcessTh: 1.5,
+      IdleMaxSeconds: "",
+      IdleSpeedThreshold: "",
+      IdleResetOnChange: BOOL_DEFAULTS.IdleResetOnChange,
+      IdleBanMinutes: "",
+      PCBEnabled: BOOL_DEFAULTS.PCBEnabled,
+      PCBExcessive: BOOL_DEFAULTS.PCBExcessive,
+      PCBAbnormalColdStart: BOOL_DEFAULTS.PCBAbnormalColdStart,
+      PCBFastTestPct: "",
+      PCBBanHours: "",
+      PCBMinSize: "",
+      PCBMaxDiff: "",
+      PCBRewind: "",
+      PCBExcessTh: "",
       PeerIDBlacklist: "",
       ClientNameBlacklist: "",
-      BTNEnabled: false,
-      BTNSubmit: false,
+      BTNEnabled: BOOL_DEFAULTS.BTNEnabled,
+      BTNSubmit: BOOL_DEFAULTS.BTNSubmit,
+      BTNForceIPv4: BOOL_DEFAULTS.BTNForceIPv4,
       BTNConfigURL: "",
       BTNAppID: "",
       BTNAppSecret: "",
@@ -164,6 +285,7 @@ export class BxlConfig extends BxlElement {
   }
 
   _cfgToForm(cfg) {
+    const D = FIELD_DEFAULTS;
     const rules = cfg.Rules || {};
     const ar =
       typeof rules.AutoRangeBan === "boolean"
@@ -178,66 +300,101 @@ export class BxlConfig extends BxlElement {
       Root: cfg.Root || "",
       UserName: cfg.UserName || "",
       PassWord: cfg.PassWord || "",
-      ScanIntervalSeconds: cfg.ScanIntervalSeconds ?? 10,
-      BanDurationHours: cfg.BanDurationHours ?? 12,
-      BanHistoryRetentionDays: cfg.BanHistoryRetentionDays ?? 90,
+      ScanIntervalSeconds: toFormNum(cfg.ScanIntervalSeconds, D.ScanIntervalSeconds),
+      BanDurationHours: toFormNum(cfg.BanDurationHours, D.BanDurationHours),
+      BanHistoryRetentionDays: toFormNum(
+        cfg.BanHistoryRetentionDays,
+        D.BanHistoryRetentionDays
+      ),
       ExternalBanListURL: cfg.ExternalBanListURL || "",
       WebUIToken: (cfg.WebUI && cfg.WebUI.Token) || "",
       UseJavaDefaults: !!rules.UseJavaDefaults,
       EnableBuiltinRules: !!rules.EnableBuiltinRules,
       AutoRangeEnabled: ar.Enabled !== undefined ? !!ar.Enabled : true,
-      AutoRangeIPv4Prefix: ar.IPv4Prefix ?? 30,
-      AutoRangeIPv6Prefix: ar.IPv6Prefix ?? 48,
-      AutoRangeBanHours: msToHours(ar.BanDurationMs, 168),
+      AutoRangeIPv4Prefix: toFormNum(ar.IPv4Prefix, D.AutoRangeIPv4Prefix),
+      AutoRangeIPv6Prefix: toFormNum(ar.IPv6Prefix, D.AutoRangeIPv6Prefix),
+      AutoRangeBanHours: toFormNum(
+        msToHours(ar.BanDurationMs, D.AutoRangeBanHours),
+        D.AutoRangeBanHours
+      ),
       AntiVampireEnabled: av.Enabled !== undefined ? !!av.Enabled : true,
       AntiVampireXunlei:
         av.XunleiPreset !== undefined ? !!av.XunleiPreset : true,
-      AntiVampireBanHours: msToHours(av.BanDurationMs, 4),
+      AntiVampireBanHours: toFormNum(
+        msToHours(av.BanDurationMs, D.AntiVampireBanHours),
+        D.AntiVampireBanHours
+      ),
       MultiDialEnabled: md.Enabled !== undefined ? !!md.Enabled : true,
-      MultiDialMaskV4: md.SubnetMaskV4 ?? 24,
-      MultiDialMaskV6: md.SubnetMaskV6 ?? 56,
-      MultiDialTolerateV4: md.TolerateNumIPv4 ?? 2,
-      MultiDialTolerateV6: md.TolerateNumIPv6 ?? 5,
+      MultiDialMaskV4: toFormNum(md.SubnetMaskV4, D.MultiDialMaskV4),
+      MultiDialMaskV6: toFormNum(md.SubnetMaskV6, D.MultiDialMaskV6),
+      MultiDialTolerateV4: toFormNum(md.TolerateNumIPv4, D.MultiDialTolerateV4),
+      MultiDialTolerateV6: toFormNum(md.TolerateNumIPv6, D.MultiDialTolerateV6),
       MultiDialKeepHunting: !!md.KeepHunting,
-      MultiDialBanHours: msToHours(md.BanDurationMs, 360),
+      MultiDialBanHours: toFormNum(
+        msToHours(md.BanDurationMs, D.MultiDialBanHours),
+        D.MultiDialBanHours
+      ),
       IdleEnabled: !!idle.Enabled,
       IdleProtectMode: idle.ProtectMode ?? 0,
-      IdleMaxSeconds: msToSeconds(idle.MaxAllowedIdleTimeMs, 300),
-      IdleSpeedThreshold: idle.IdleSpeedThreshold ?? 64,
+      IdleMaxSeconds: toFormNum(
+        msToSeconds(idle.MaxAllowedIdleTimeMs, D.IdleMaxSeconds),
+        D.IdleMaxSeconds
+      ),
+      IdleSpeedThreshold: toFormNum(
+        idle.IdleSpeedThreshold,
+        D.IdleSpeedThreshold
+      ),
       IdleResetOnChange:
         idle.ResetOnStatusChange !== undefined ? !!idle.ResetOnStatusChange : true,
-      IdleBanMinutes: msToMinutes(idle.BanDurationMs, 15),
+      IdleBanMinutes: toFormNum(
+        msToMinutes(idle.BanDurationMs, D.IdleBanMinutes),
+        D.IdleBanMinutes
+      ),
       PCBEnabled: !!pcb.Enabled,
       PCBExcessive: !!pcb.BlockExcessiveClients,
       PCBAbnormalColdStart:
         pcb.BlockAbnormalColdStart !== undefined
           ? !!pcb.BlockAbnormalColdStart
           : true,
-      PCBFastTestPct: pcb.FastPcbTestPercentage ?? 0.1,
-      PCBBanHours: msToHours(pcb.BanDurationMs, 720),
-      PCBMinSize: pcb.MinimumSize ?? 50000000,
-      PCBMaxDiff: pcb.MaximumDifference ?? 0.1,
-      PCBRewind: pcb.RewindMaximumDifference ?? 0.07,
-      PCBExcessTh: pcb.ExcessiveThreshold ?? 1.5,
+      PCBFastTestPct: toFormNum(pcb.FastPcbTestPercentage, D.PCBFastTestPct),
+      PCBBanHours: toFormNum(
+        msToHours(pcb.BanDurationMs, D.PCBBanHours),
+        D.PCBBanHours
+      ),
+      PCBMinSize: toFormNum(pcb.MinimumSize, D.PCBMinSize),
+      PCBMaxDiff: toFormNum(pcb.MaximumDifference, D.PCBMaxDiff),
+      PCBRewind: toFormNum(pcb.RewindMaximumDifference, D.PCBRewind),
+      PCBExcessTh: toFormNum(pcb.ExcessiveThreshold, D.PCBExcessTh),
       PeerIDBlacklist: (rules.PeerIDBlacklist || []).join("\n"),
       ClientNameBlacklist: (rules.ClientNameBlacklist || []).join("\n"),
       BTNEnabled: !!btn.Enabled,
       BTNSubmit: !!btn.Submit,
-      BTNConfigURL: btn.ConfigURL || "",
+      BTNForceIPv4: !!btn.ForceIPv4,
+      BTNConfigURL: toFormStr(btn.ConfigURL, D.BTNConfigURL),
       BTNAppID: btn.AppID || "",
       BTNAppSecret: btn.AppSecret || "",
     };
   }
 
   _formToCfg() {
+    const D = FIELD_DEFAULTS;
     const f = this.form;
     const base = JSON.parse(JSON.stringify(this.cfgObject || {}));
     base.Root = String(f.Root || "").trim();
     base.UserName = f.UserName || "";
     base.PassWord = f.PassWord || "";
-    base.ScanIntervalSeconds = Number(f.ScanIntervalSeconds) || 10;
-    base.BanDurationHours = Number(f.BanDurationHours) || 12;
-    base.BanHistoryRetentionDays = Number(f.BanHistoryRetentionDays) || 0;
+    base.ScanIntervalSeconds = resolvePosNum(
+      f.ScanIntervalSeconds,
+      D.ScanIntervalSeconds
+    );
+    base.BanDurationHours = resolvePosNum(
+      f.BanDurationHours,
+      D.BanDurationHours
+    );
+    base.BanHistoryRetentionDays = resolveNonNegNum(
+      f.BanHistoryRetentionDays,
+      D.BanHistoryRetentionDays
+    );
     base.ExternalBanListURL = String(f.ExternalBanListURL || "").trim();
 
     base.WebUI = Object.assign({}, base.WebUI || {}, {
@@ -258,31 +415,50 @@ export class BxlConfig extends BxlElement {
       EnableBuiltinRules: !!f.EnableBuiltinRules,
       AutoRangeBan: Object.assign({}, prevAR, {
         Enabled: !!f.AutoRangeEnabled,
-        IPv4Prefix: Number(f.AutoRangeIPv4Prefix) || 30,
-        IPv6Prefix: Number(f.AutoRangeIPv6Prefix) || 48,
-        BanDurationMs: Math.round((Number(f.AutoRangeBanHours) || 168) * 3600000),
+        IPv4Prefix: resolvePosNum(f.AutoRangeIPv4Prefix, D.AutoRangeIPv4Prefix),
+        IPv6Prefix: resolvePosNum(f.AutoRangeIPv6Prefix, D.AutoRangeIPv6Prefix),
+        BanDurationMs: Math.round(
+          resolvePosNum(f.AutoRangeBanHours, D.AutoRangeBanHours) * 3600000
+        ),
       }),
       AntiVampire: Object.assign({}, prevAV, {
         Enabled: !!f.AntiVampireEnabled,
         XunleiPreset: !!f.AntiVampireXunlei,
-        BanDurationMs: Math.round((Number(f.AntiVampireBanHours) || 4) * 3600000),
+        BanDurationMs: Math.round(
+          resolvePosNum(f.AntiVampireBanHours, D.AntiVampireBanHours) * 3600000
+        ),
       }),
       MultiDialing: Object.assign({}, prevMD, {
         Enabled: !!f.MultiDialEnabled,
-        SubnetMaskV4: Number(f.MultiDialMaskV4) || 24,
-        SubnetMaskV6: Number(f.MultiDialMaskV6) || 56,
-        TolerateNumIPv4: Number(f.MultiDialTolerateV4) || 2,
-        TolerateNumIPv6: Number(f.MultiDialTolerateV6) || 5,
+        SubnetMaskV4: resolvePosNum(f.MultiDialMaskV4, D.MultiDialMaskV4),
+        SubnetMaskV6: resolvePosNum(f.MultiDialMaskV6, D.MultiDialMaskV6),
+        TolerateNumIPv4: resolvePosNum(
+          f.MultiDialTolerateV4,
+          D.MultiDialTolerateV4
+        ),
+        TolerateNumIPv6: resolvePosNum(
+          f.MultiDialTolerateV6,
+          D.MultiDialTolerateV6
+        ),
         KeepHunting: !!f.MultiDialKeepHunting,
-        BanDurationMs: Math.round((Number(f.MultiDialBanHours) || 360) * 3600000),
+        BanDurationMs: Math.round(
+          resolvePosNum(f.MultiDialBanHours, D.MultiDialBanHours) * 3600000
+        ),
       }),
       IdleConnection: Object.assign({}, prevIdle, {
         Enabled: !!f.IdleEnabled,
         ProtectMode: Number(f.IdleProtectMode) || 0,
-        MaxAllowedIdleTimeMs: Math.round((Number(f.IdleMaxSeconds) || 300) * 1000),
-        IdleSpeedThreshold: Math.max(0, Number(f.IdleSpeedThreshold) || 0),
+        MaxAllowedIdleTimeMs: Math.round(
+          resolvePosNum(f.IdleMaxSeconds, D.IdleMaxSeconds) * 1000
+        ),
+        IdleSpeedThreshold: resolveNonNegNum(
+          f.IdleSpeedThreshold,
+          D.IdleSpeedThreshold
+        ),
         ResetOnStatusChange: !!f.IdleResetOnChange,
-        BanDurationMs: Math.round((Number(f.IdleBanMinutes) || 15) * 60000),
+        BanDurationMs: Math.round(
+          resolvePosNum(f.IdleBanMinutes, D.IdleBanMinutes) * 60000
+        ),
       }),
       PeerIDBlacklist: splitLines(f.PeerIDBlacklist),
       ClientNameBlacklist: splitLines(f.ClientNameBlacklist),
@@ -290,25 +466,25 @@ export class BxlConfig extends BxlElement {
         Enabled: !!f.PCBEnabled,
         BlockExcessiveClients: !!f.PCBExcessive,
         BlockAbnormalColdStart: !!f.PCBAbnormalColdStart,
-        FastPcbTestPercentage: Math.max(0, Number(f.PCBFastTestPct) || 0),
-        BanDurationMs: Math.round((Number(f.PCBBanHours) || 720) * 3600000),
-        MinimumSize: Number(f.PCBMinSize) || 0,
-        MaximumDifference: Number(f.PCBMaxDiff) || 0.1,
-        RewindMaximumDifference:
-          f.PCBRewind === "" ||
-          f.PCBRewind === null ||
-          f.PCBRewind === undefined ||
-          Number.isNaN(Number(f.PCBRewind))
-            ? 0.07
-            : Number(f.PCBRewind),
-        ExcessiveThreshold: Number(f.PCBExcessTh) || 1.5,
+        FastPcbTestPercentage: resolveNonNegNum(
+          f.PCBFastTestPct,
+          D.PCBFastTestPct
+        ),
+        BanDurationMs: Math.round(
+          resolvePosNum(f.PCBBanHours, D.PCBBanHours) * 3600000
+        ),
+        MinimumSize: resolvePosNum(f.PCBMinSize, D.PCBMinSize),
+        MaximumDifference: resolvePosNum(f.PCBMaxDiff, D.PCBMaxDiff),
+        RewindMaximumDifference: resolveNum(f.PCBRewind, D.PCBRewind),
+        ExcessiveThreshold: resolvePosNum(f.PCBExcessTh, D.PCBExcessTh),
       }),
     });
 
     base.BTN = Object.assign({}, base.BTN || {}, {
       Enabled: !!f.BTNEnabled,
       Submit: !!f.BTNSubmit,
-      ConfigURL: String(f.BTNConfigURL || "").trim(),
+      ForceIPv4: !!f.BTNForceIPv4,
+      ConfigURL: resolveStr(f.BTNConfigURL, D.BTNConfigURL),
       AppID: String(f.BTNAppID || "").trim(),
       AppSecret: String(f.BTNAppSecret || "").trim(),
     });
@@ -320,6 +496,40 @@ export class BxlConfig extends BxlElement {
 
   _setField(key, val) {
     this.form = Object.assign({}, this.form, { [key]: val });
+  }
+
+  _normalizeDefault(key) {
+    if (!(key in FIELD_DEFAULTS)) return;
+    const def = FIELD_DEFAULTS[key];
+    const cur = this.form[key];
+    const normalized =
+      typeof def === "number" ? toFormNum(cur, def) : toFormStr(cur, def);
+    if (normalized !== cur) {
+      this._setField(key, normalized);
+    }
+  }
+
+  _renderCheckbox(key, label) {
+    const checked = !!this.form[key];
+    const def = BOOL_DEFAULTS[key];
+    const modified = def !== undefined && checked !== def;
+    const defText = def ? "开启" : "关闭";
+    return html`
+      <label
+        class="checkbox toggle-item ${modified ? "modified" : "is-default"}"
+        title=${modified
+          ? `已偏离默认值（默认：${defText}）`
+          : `当前为默认值（默认：${defText}）`}
+      >
+        <input
+          type="checkbox"
+          .checked=${checked}
+          @change=${(e) => this._setField(key, e.target.checked)}
+        />
+        <span>${label}</span>
+        ${modified ? html`<span class="mod-tag">非默认</span>` : nothing}
+      </label>
+    `;
   }
 
   refresh() {
@@ -372,7 +582,6 @@ export class BxlConfig extends BxlElement {
         this.jsonText = JSON.stringify(payloadObj, null, 4);
       } else {
         payloadObj = JSON.parse(this.jsonText);
-        this.form = this._cfgToForm(payloadObj);
       }
     } catch (err) {
       this.msg = "JSON 格式错误: " + err.message;
@@ -387,6 +596,7 @@ export class BxlConfig extends BxlElement {
         body: JSON.stringify(payloadObj),
       });
       this.cfgObject = payloadObj;
+      this.form = this._cfgToForm(payloadObj);
       if (payloadObj.WebUI && payloadObj.WebUI.Token) {
         setToken(payloadObj.WebUI.Token);
       }
@@ -402,6 +612,7 @@ export class BxlConfig extends BxlElement {
   }
 
   render() {
+    const D = FIELD_DEFAULTS;
     const f = this.form;
     return html`
       <div class="card">
@@ -441,7 +652,7 @@ export class BxlConfig extends BxlElement {
         </div>
         <p class="muted hint">
           DataDir、WebUI.Enabled、WebUI.Listen 和 WebUI.BasePath
-          需直接修改配置文件并重启。WebUI.Token 不能为空。
+          需直接修改配置文件并重启。WebUI.Token 不能为空；留空的数值/地址项与浅色开关表示当前使用默认值，偏离默认值的开关会高亮显示。
         </p>
 
         ${this.mode === "form"
@@ -478,9 +689,11 @@ export class BxlConfig extends BxlElement {
                     <input
                       type="number"
                       min="2"
-                      .value=${String(f.ScanIntervalSeconds)}
+                      placeholder="默认 ${D.ScanIntervalSeconds}"
+                      .value=${f.ScanIntervalSeconds}
                       @input=${(e) =>
                         this._setField("ScanIntervalSeconds", e.target.value)}
+                      @blur=${() => this._normalizeDefault("ScanIntervalSeconds")}
                     />
                   </div>
                   <div class="field">
@@ -488,8 +701,10 @@ export class BxlConfig extends BxlElement {
                     <input
                       type="number"
                       min="1"
-                      .value=${String(f.BanDurationHours)}
+                      placeholder="默认 ${D.BanDurationHours}"
+                      .value=${f.BanDurationHours}
                       @input=${(e) => this._setField("BanDurationHours", e.target.value)}
+                      @blur=${() => this._normalizeDefault("BanDurationHours")}
                     />
                   </div>
                   <div class="field">
@@ -497,9 +712,11 @@ export class BxlConfig extends BxlElement {
                     <input
                       type="number"
                       min="0"
-                      .value=${String(f.BanHistoryRetentionDays)}
+                      placeholder="默认 ${D.BanHistoryRetentionDays}"
+                      .value=${f.BanHistoryRetentionDays}
                       @input=${(e) =>
                         this._setField("BanHistoryRetentionDays", e.target.value)}
+                      @blur=${() => this._normalizeDefault("BanHistoryRetentionDays")}
                     />
                   </div>
                   <div class="field">
@@ -526,67 +743,13 @@ export class BxlConfig extends BxlElement {
               <div class="form-section">
                 <h3>反吸血规则与 PCB 进度作弊检测</h3>
                 <div class="btn-group check-row">
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.UseJavaDefaults}
-                      @change=${(e) =>
-                        this._setField("UseJavaDefaults", e.target.checked)}
-                    />
-                    启用 Java 默认规则库
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.EnableBuiltinRules}
-                      @change=${(e) =>
-                        this._setField("EnableBuiltinRules", e.target.checked)}
-                    />
-                    启用内置脚本规则
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.AntiVampireEnabled}
-                      @change=${(e) =>
-                        this._setField("AntiVampireEnabled", e.target.checked)}
-                    />
-                    启用 AntiVampire 反吸血
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.AntiVampireXunlei}
-                      @change=${(e) =>
-                        this._setField("AntiVampireXunlei", e.target.checked)}
-                    />
-                    迅雷预设（0019/0020 仅做种封禁）
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.PCBEnabled}
-                      @change=${(e) => this._setField("PCBEnabled", e.target.checked)}
-                    />
-                    启用 PCB 进度作弊检测
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.PCBExcessive}
-                      @change=${(e) => this._setField("PCBExcessive", e.target.checked)}
-                    />
-                    拦截超量下载客户端
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.PCBAbnormalColdStart}
-                      @change=${(e) =>
-                        this._setField("PCBAbnormalColdStart", e.target.checked)}
-                    />
-                    拦截大种异常冷启动
-                  </label>
+                  ${this._renderCheckbox("UseJavaDefaults", "启用 Java 默认规则库")}
+                  ${this._renderCheckbox("EnableBuiltinRules", "启用内置脚本规则")}
+                  ${this._renderCheckbox("AntiVampireEnabled", "启用 AntiVampire 反吸血")}
+                  ${this._renderCheckbox("AntiVampireXunlei", "迅雷预设（0019/0020 仅做种封禁）")}
+                  ${this._renderCheckbox("PCBEnabled", "启用 PCB 进度作弊检测")}
+                  ${this._renderCheckbox("PCBExcessive", "拦截超量下载客户端")}
+                  ${this._renderCheckbox("PCBAbnormalColdStart", "拦截大种异常冷启动")}
                 </div>
                 <div class="form-grid">
                   <div class="field">
@@ -594,18 +757,22 @@ export class BxlConfig extends BxlElement {
                     <input
                       type="number"
                       min="1"
-                      .value=${String(f.AntiVampireBanHours)}
+                      placeholder="默认 ${D.AntiVampireBanHours}"
+                      .value=${f.AntiVampireBanHours}
                       @input=${(e) =>
                         this._setField("AntiVampireBanHours", e.target.value)}
+                      @blur=${() => this._normalizeDefault("AntiVampireBanHours")}
                     />
                   </div>
                   <div class="field">
-                    <label>PCB 封禁时长（小时，默认 720）</label>
+                    <label>PCB 封禁时长（小时）</label>
                     <input
                       type="number"
                       min="1"
-                      .value=${String(f.PCBBanHours)}
+                      placeholder="默认 ${D.PCBBanHours}"
+                      .value=${f.PCBBanHours}
                       @input=${(e) => this._setField("PCBBanHours", e.target.value)}
+                      @blur=${() => this._normalizeDefault("PCBBanHours")}
                     />
                   </div>
                   <div class="field">
@@ -613,35 +780,43 @@ export class BxlConfig extends BxlElement {
                     <input
                       type="number"
                       min="0"
-                      .value=${String(f.PCBMinSize)}
+                      placeholder="默认 ${D.PCBMinSize}"
+                      .value=${f.PCBMinSize}
                       @input=${(e) => this._setField("PCBMinSize", e.target.value)}
+                      @blur=${() => this._normalizeDefault("PCBMinSize")}
                     />
                   </div>
                   <div class="field">
-                    <label>PCB 最大进度差 (如 0.1)</label>
+                    <label>PCB 最大进度差</label>
                     <input
                       type="number"
                       step="0.01"
-                      .value=${String(f.PCBMaxDiff)}
+                      placeholder="默认 ${D.PCBMaxDiff}"
+                      .value=${f.PCBMaxDiff}
                       @input=${(e) => this._setField("PCBMaxDiff", e.target.value)}
+                      @blur=${() => this._normalizeDefault("PCBMaxDiff")}
                     />
                   </div>
                   <div class="field">
-                    <label>PCB 进度回退阈值 (如 0.07)</label>
+                    <label>PCB 进度回退阈值</label>
                     <input
                       type="number"
                       step="0.01"
-                      .value=${String(f.PCBRewind)}
+                      placeholder="默认 ${D.PCBRewind}"
+                      .value=${f.PCBRewind}
                       @input=${(e) => this._setField("PCBRewind", e.target.value)}
+                      @blur=${() => this._normalizeDefault("PCBRewind")}
                     />
                   </div>
                   <div class="field">
-                    <label>PCB 超量阈值倍数 (如 1.5)</label>
+                    <label>PCB 超量阈值倍数</label>
                     <input
                       type="number"
                       step="0.1"
-                      .value=${String(f.PCBExcessTh)}
+                      placeholder="默认 ${D.PCBExcessTh}"
+                      .value=${f.PCBExcessTh}
                       @input=${(e) => this._setField("PCBExcessTh", e.target.value)}
+                      @blur=${() => this._normalizeDefault("PCBExcessTh")}
                     />
                   </div>
                   <div class="field">
@@ -650,8 +825,10 @@ export class BxlConfig extends BxlElement {
                       type="number"
                       step="0.05"
                       min="0"
-                      .value=${String(f.PCBFastTestPct)}
+                      placeholder="默认 ${D.PCBFastTestPct}"
+                      .value=${f.PCBFastTestPct}
                       @input=${(e) => this._setField("PCBFastTestPct", e.target.value)}
+                      @blur=${() => this._normalizeDefault("PCBFastTestPct")}
                     />
                   </div>
                   <div class="field">
@@ -678,50 +855,11 @@ export class BxlConfig extends BxlElement {
               <div class="form-section">
                 <h3>连坐封禁 / 多拨封禁 / 空闲连接防护</h3>
                 <div class="btn-group check-row">
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.AutoRangeEnabled}
-                      @change=${(e) =>
-                        this._setField("AutoRangeEnabled", e.target.checked)}
-                    />
-                    启用连坐封禁 (AutoRangeBan)
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.MultiDialEnabled}
-                      @change=${(e) =>
-                        this._setField("MultiDialEnabled", e.target.checked)}
-                    />
-                    启用多拨封禁 (MultiDialingBlocker)
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.MultiDialKeepHunting}
-                      @change=${(e) =>
-                        this._setField("MultiDialKeepHunting", e.target.checked)}
-                    />
-                    多拨持续追猎 (KeepHunting)
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.IdleEnabled}
-                      @change=${(e) => this._setField("IdleEnabled", e.target.checked)}
-                    />
-                    启用空闲连接 DoS 防护
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.IdleResetOnChange}
-                      @change=${(e) =>
-                        this._setField("IdleResetOnChange", e.target.checked)}
-                    />
-                    进度变化时重置空闲计时
-                  </label>
+                  ${this._renderCheckbox("AutoRangeEnabled", "启用连坐封禁 (AutoRangeBan)")}
+                  ${this._renderCheckbox("MultiDialEnabled", "启用多拨封禁 (MultiDialingBlocker)")}
+                  ${this._renderCheckbox("MultiDialKeepHunting", "多拨持续追猎 (KeepHunting)")}
+                  ${this._renderCheckbox("IdleEnabled", "启用空闲连接 DoS 防护")}
+                  ${this._renderCheckbox("IdleResetOnChange", "进度变化时重置空闲计时")}
                 </div>
                 <div class="form-grid">
                   <div class="field">
@@ -731,28 +869,34 @@ export class BxlConfig extends BxlElement {
                         type="number"
                         min="1"
                         max="32"
-                        .value=${String(f.AutoRangeIPv4Prefix)}
+                        placeholder="默认 ${D.AutoRangeIPv4Prefix}"
+                        .value=${f.AutoRangeIPv4Prefix}
                         @input=${(e) =>
                           this._setField("AutoRangeIPv4Prefix", e.target.value)}
+                        @blur=${() => this._normalizeDefault("AutoRangeIPv4Prefix")}
                       />
                       <input
                         type="number"
                         min="1"
                         max="128"
-                        .value=${String(f.AutoRangeIPv6Prefix)}
+                        placeholder="默认 ${D.AutoRangeIPv6Prefix}"
+                        .value=${f.AutoRangeIPv6Prefix}
                         @input=${(e) =>
                           this._setField("AutoRangeIPv6Prefix", e.target.value)}
+                        @blur=${() => this._normalizeDefault("AutoRangeIPv6Prefix")}
                       />
                     </div>
                   </div>
                   <div class="field">
-                    <label>连坐封禁时长（小时，默认 168）</label>
+                    <label>连坐封禁时长（小时）</label>
                     <input
                       type="number"
                       min="1"
-                      .value=${String(f.AutoRangeBanHours)}
+                      placeholder="默认 ${D.AutoRangeBanHours}"
+                      .value=${f.AutoRangeBanHours}
                       @input=${(e) =>
                         this._setField("AutoRangeBanHours", e.target.value)}
+                      @blur=${() => this._normalizeDefault("AutoRangeBanHours")}
                     />
                   </div>
                   <div class="field">
@@ -762,17 +906,21 @@ export class BxlConfig extends BxlElement {
                         type="number"
                         min="1"
                         max="32"
-                        .value=${String(f.MultiDialMaskV4)}
+                        placeholder="默认 ${D.MultiDialMaskV4}"
+                        .value=${f.MultiDialMaskV4}
                         @input=${(e) =>
                           this._setField("MultiDialMaskV4", e.target.value)}
+                        @blur=${() => this._normalizeDefault("MultiDialMaskV4")}
                       />
                       <input
                         type="number"
                         min="1"
                         max="128"
-                        .value=${String(f.MultiDialMaskV6)}
+                        placeholder="默认 ${D.MultiDialMaskV6}"
+                        .value=${f.MultiDialMaskV6}
                         @input=${(e) =>
                           this._setField("MultiDialMaskV6", e.target.value)}
+                        @blur=${() => this._normalizeDefault("MultiDialMaskV6")}
                       />
                     </div>
                   </div>
@@ -782,38 +930,47 @@ export class BxlConfig extends BxlElement {
                       <input
                         type="number"
                         min="1"
-                        .value=${String(f.MultiDialTolerateV4)}
+                        placeholder="默认 ${D.MultiDialTolerateV4}"
+                        .value=${f.MultiDialTolerateV4}
                         @input=${(e) =>
                           this._setField("MultiDialTolerateV4", e.target.value)}
+                        @blur=${() => this._normalizeDefault("MultiDialTolerateV4")}
                       />
                       <input
                         type="number"
                         min="1"
-                        .value=${String(f.MultiDialTolerateV6)}
+                        placeholder="默认 ${D.MultiDialTolerateV6}"
+                        .value=${f.MultiDialTolerateV6}
                         @input=${(e) =>
                           this._setField("MultiDialTolerateV6", e.target.value)}
+                        @blur=${() => this._normalizeDefault("MultiDialTolerateV6")}
                       />
                     </div>
                   </div>
                   <div class="field">
-                    <label>多拨封禁时长（小时，默认 360）</label>
+                    <label>多拨封禁时长（小时）</label>
                     <input
                       type="number"
                       min="1"
-                      .value=${String(f.MultiDialBanHours)}
+                      placeholder="默认 ${D.MultiDialBanHours}"
+                      .value=${f.MultiDialBanHours}
                       @input=${(e) =>
                         this._setField("MultiDialBanHours", e.target.value)}
+                      @blur=${() => this._normalizeDefault("MultiDialBanHours")}
                     />
                   </div>
                   <div class="field">
                     <label>空闲连接保护模式</label>
                     <select
+                      class=${Number(f.IdleProtectMode) === 0
+                        ? "select-default"
+                        : "select-modified"}
                       .value=${String(f.IdleProtectMode)}
                       @change=${(e) =>
                         this._setField("IdleProtectMode", Number(e.target.value))}
                     >
                       <option value="0" ?selected=${Number(f.IdleProtectMode) === 0}>
-                        0 - 按 Peer Flags 自动判断
+                        0 - 按 Peer Flags 自动判断（默认）
                       </option>
                       <option value="1" ?selected=${Number(f.IdleProtectMode) === 1}>
                         1 - 仅保护做种任务
@@ -824,32 +981,38 @@ export class BxlConfig extends BxlElement {
                     </select>
                   </div>
                   <div class="field">
-                    <label>最大允许空闲时间（秒，默认 300）</label>
+                    <label>最大允许空闲时间（秒）</label>
                     <input
                       type="number"
                       min="10"
-                      .value=${String(f.IdleMaxSeconds)}
+                      placeholder="默认 ${D.IdleMaxSeconds}"
+                      .value=${f.IdleMaxSeconds}
                       @input=${(e) => this._setField("IdleMaxSeconds", e.target.value)}
+                      @blur=${() => this._normalizeDefault("IdleMaxSeconds")}
                     />
                   </div>
                   <div class="field">
-                    <label>空闲速度阈值（B/s，默认 64）</label>
+                    <label>空闲速度阈值（B/s）</label>
                     <input
                       type="number"
                       min="0"
-                      .value=${String(f.IdleSpeedThreshold)}
+                      placeholder="默认 ${D.IdleSpeedThreshold}"
+                      .value=${f.IdleSpeedThreshold}
                       @input=${(e) =>
                         this._setField("IdleSpeedThreshold", e.target.value)}
+                      @blur=${() => this._normalizeDefault("IdleSpeedThreshold")}
                     />
                   </div>
                   <div class="field">
-                    <label>空闲封禁时长（分钟，默认 15）</label>
+                    <label>空闲封禁时长（分钟）</label>
                     <input
                       type="number"
                       min="1"
-                      .value=${String(f.IdleBanMinutes)}
+                      placeholder="默认 ${D.IdleBanMinutes}"
+                      .value=${f.IdleBanMinutes}
                       @input=${(e) =>
                         this._setField("IdleBanMinutes", e.target.value)}
+                      @blur=${() => this._normalizeDefault("IdleBanMinutes")}
                     />
                   </div>
                 </div>
@@ -858,30 +1021,25 @@ export class BxlConfig extends BxlElement {
               <div class="form-section">
                 <h3>BTN 协同网络</h3>
                 <div class="btn-group check-row">
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.BTNEnabled}
-                      @change=${(e) => this._setField("BTNEnabled", e.target.checked)}
-                    />
-                    启用 BTN 协同网络
-                  </label>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      .checked=${f.BTNSubmit}
-                      @change=${(e) => this._setField("BTNSubmit", e.target.checked)}
-                    />
-                    允许上报数据（submit_bans + submit_swarm，含私有种子哈希，对齐 Java 版）
-                  </label>
+                  ${this._renderCheckbox("BTNEnabled", "启用 BTN 协同网络")}
+                  ${this._renderCheckbox(
+                    "BTNSubmit",
+                    "允许上报数据（submit_bans + submit_swarm，含私有种子哈希，对齐 Java 版）"
+                  )}
+                  ${this._renderCheckbox(
+                    "BTNForceIPv4",
+                    "仅使用 IPv4 连接 BTN（覆盖默认 IPv6 优先）"
+                  )}
                 </div>
                 <div class="form-grid">
                   <div class="field">
                     <label>BTN 配置地址 (ConfigURL)</label>
                     <input
                       type="text"
+                      placeholder="默认 ${D.BTNConfigURL}"
                       .value=${f.BTNConfigURL}
                       @input=${(e) => this._setField("BTNConfigURL", e.target.value)}
+                      @blur=${() => this._normalizeDefault("BTNConfigURL")}
                     />
                   </div>
                   <div class="field">

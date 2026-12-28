@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -520,5 +521,64 @@ func TestBTNModuleNameMapping(t *testing.T) {
 		if got := btnModuleName(in); got != want {
 			t.Errorf("btnModuleName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestForceIPv4HTTPClient(t *testing.T) {
+	ctx := t.Context()
+
+	// IPv4 server should succeed with ForceIPv4=true
+	v4Ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp4: %v", err)
+	}
+	v4Srv := &httptest.Server{
+		Listener: v4Ln,
+		Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"min_protocol_version":20,"max_protocol_version":25,"ability":{}}`)
+		})},
+	}
+	v4Srv.Start()
+	defer v4Srv.Close()
+
+	c, err := NewClient(ctx, Options{
+		Enabled:   true,
+		ConfigURL: v4Srv.URL,
+		ForceIPv4: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer c.Stop()
+
+	if !c.Status().ForceIPv4 {
+		t.Fatalf("expected Status().ForceIPv4=true")
+	}
+	if !c.configure(ctx) || !c.Status().ConfigSuccess {
+		t.Fatalf("expected ForceIPv4 client to reach IPv4 server: %+v", c.Status())
+	}
+
+	// IPv6-only server should be rejected when ForceIPv4=true
+	v6Ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	v6Srv := &httptest.Server{
+		Listener: v6Ln,
+		Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})},
+	}
+	v6Srv.Start()
+	defer v6Srv.Close()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v6Srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err == nil {
+		resp.Body.Close()
+		t.Fatalf("expected ForceIPv4 client to fail connecting to IPv6-only server %s", v6Srv.URL)
 	}
 }

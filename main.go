@@ -110,6 +110,7 @@ func (a *appState) initBTN(ctx context.Context, cfg Config) (*btn.Client, error)
 		AppID:         cfg.BTN.AppID,
 		AppSecret:     cfg.BTN.AppSecret,
 		Submit:        cfg.BTN.Submit,
+		ForceIPv4:     cfg.BTN.ForceIPv4,
 		AppVersion:    appVersion,
 		ReportHistory: a.reportHistory,
 		OnAllowListUpdate: func(allowList *rules.IPList) {

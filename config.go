@@ -17,6 +17,7 @@ type BTNConfig struct {
 	AppID     string `json:"AppID"`
 	AppSecret string `json:"AppSecret"`
 	Submit    bool   `json:"Submit"`
+	ForceIPv4 bool   `json:"ForceIPv4"`
 }
 
 type WebUIConfig struct {

@@ -376,6 +376,10 @@ export class BxlOverview extends BxlElement {
               <span class="v">${b.submit ? "已开启" : "已关闭"}</span>
             </div>
             <div>
+              <span class="k">网络协议</span>
+              <span class="v">${b.force_ipv4 ? "仅 IPv4" : "默认（双栈/优先 IPv6）"}</span>
+            </div>
+            <div>
               <span class="k">协商结果</span>
               <span class="v">${b.config_result || "-"}</span>
             </div>

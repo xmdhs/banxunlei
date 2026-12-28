@@ -53,6 +53,7 @@ CGO_ENABLED=1 go build -tags "libsqlite3" -trimpath -ldflags="-s -w" -o banxunle
 
 - `BTN.Enabled`：启用 BTN 网络及缓存规则。可前往 `https://sparkle.pbh-btn.com` 申请 `AppID` 与 `AppSecret`。
 - `BTN.Submit`：对齐 Java 版 `PeerBanHelper` 单一开关设计。在启用 BTN 后同时开启封禁上报（`submit_bans`，上报除手动封禁外的全部规则命中，并映射为标准 Java 模块类名）与 Swarm 上报（`submit_swarm`，按增量偏移上报活跃 Peer 流量并自动处理重连重置）；包含公开与私有种子（私有种子仅上传不可逆摘要哈希与 `torrent_is_private` 标记，由服务端隔离展示）。
+- `BTN.ForceIPv4`：强制使用 IPv4（`tcp4`）连接 BTN 服务端（包括配置协商、规则同步、心跳、上报与 IP 查询），适用于不希望默认走 IPv6 的网络环境。
 
 WebUI 保存配置时会先检查规则和变更后的下载器登录信息。`DataDir`、`WebUI.Listen` 和 `WebUI.Enabled` 不能热切换，需直接修改配置文件并重启。
 
